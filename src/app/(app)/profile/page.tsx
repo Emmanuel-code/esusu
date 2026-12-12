@@ -1,0 +1,221 @@
+'use client'
+import { useState, useRef } from 'react'
+import { useProfile, useUpdateProfile, useSubmitId, useUploadAvatar, usePaymentMethods, useAddPaymentMethod, useDeletePaymentMethod, useTxHistory } from '@/hooks'
+import { useStore } from '@/store'
+import { Avatar, Bar, Btn, Inp, Sel, Lbl, Divr, Spin, Skeleton, Tag } from '@/components/ui'
+import { PremiumModal, AIAdvisor } from '@/components/groups'
+import type { PaymentMethod } from '@/types'
+
+const C={teal:'#00c9a7',tealD:'#003d32',gold:'#f5a623',green:'#22d17a',greenD:'#052e1a',red:'#ff4d6d',orange:'#ff8c42',blue:'#4d9fff',text:'#e8ecff',sub:'#7a8aaa',muted:'#2e3a4e',card:'#111827',border:'#1e2a3a',sf:'#0c0f1c',premBg:'#1a1000',premBdr:'rgba(245,166,35,.22)'}
+const FD="'Playfair Display',Georgia,serif"
+const tCol=(s:number)=>s>=85?C.green:s>=65?C.gold:C.red
+const tLbl=(s:number)=>s>=85?'Trusted':s>=65?'Fair':'At Risk'
+const fmts=(n:number)=>`GHS ${Number(n).toLocaleString('en-GH',{maximumFractionDigits:0})}`
+const VER={unverified:{c:C.red,l:'Unverified',i:'✗'},pending:{c:C.gold,l:'Pending',i:'⏳'},verified:{c:C.green,l:'Verified',i:'✓'},rejected:{c:C.red,l:'Rejected',i:'✗'}} as const
+const SECS=[{id:'overview',i:'👤',l:'Overview'},{id:'edit',i:'✏️',l:'Edit Profile'},{id:'id',i:'🪪',l:'ID Verification'},{id:'payments',i:'💳',l:'Payment Methods'},{id:'analytics',i:'📊',l:'Analytics'},{id:'groups',i:'👥',l:'My Groups'}]
+
+export default function ProfilePage() {
+  const {user,groups}=useStore(); const {isLoading}=useProfile()
+  const [sec,setSec]=useState('overview'); const [modal,setModal]=useState<null|'premium'|'ai'|'addPM'>(null)
+  if(isLoading||!user) return <div style={{display:'flex',alignItems:'center',justifyContent:'center',height:300}}><Spin size={42}/></div>
+  const ver=VER[user.verificationStatus as keyof typeof VER]??VER.unverified
+  return (
+    <div style={{display:'flex',minHeight:'calc(100vh - 56px)'}}>
+      <div style={{width:196,background:C.sf,borderRight:`1px solid ${C.border}`,flexShrink:0,paddingTop:14}}>
+        <div style={{padding:'0 13px 13px',borderBottom:`1px solid ${C.border}`,marginBottom:7}}>
+          <div style={{display:'flex',alignItems:'center',gap:9}}>
+            <Avatar initials={(user.name??'ME').slice(0,2).toUpperCase()} size={42} score={user.trustScore} premium={user.isPremium} src={user.avatarUrl??undefined}/>
+            <div style={{minWidth:0}}><div style={{fontSize:12.5,fontWeight:800,color:C.text,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{user.name??'Member'}</div><div style={{fontSize:10.5,color:ver.c,fontWeight:700}}>{ver.i} {ver.l}</div></div>
+          </div>
+        </div>
+        {SECS.map(s=><div key={s.id} onClick={()=>setSec(s.id)} style={{display:'flex',alignItems:'center',gap:8,padding:'9px 14px',background:sec===s.id?`${C.teal}10`:'transparent',borderRight:sec===s.id?`3px solid ${C.teal}`:'3px solid transparent',cursor:'pointer',transition:'all .15s'}}>
+          <span style={{fontSize:14}}>{s.i}</span><span style={{fontSize:12.5,fontWeight:sec===s.id?800:500,color:sec===s.id?C.text:C.sub}}>{s.l}</span>
+        </div>)}
+        <div style={{margin:'12px 11px 0'}}>
+          {user.isPremium?<div style={{background:C.premBg,border:`1px solid ${C.premBdr}`,borderRadius:10,padding:11}}><div style={{fontSize:10.5,fontWeight:800,color:C.gold,marginBottom:2}}>⭐ Premium Active</div><div style={{fontSize:10,color:C.sub}}>Renews {user.premiumExpiresAt?.split('T')[0]??'—'}</div></div>:<div style={{background:C.premBg,border:`1px solid ${C.premBdr}`,borderRadius:10,padding:11}}><div style={{fontSize:10.5,fontWeight:800,color:C.gold,marginBottom:7}}>⭐ Upgrade</div><Btn sm v="premium" full onClick={()=>setModal('premium')}>Get Premium</Btn></div>}
+        </div>
+      </div>
+      <div style={{flex:1,padding:'22px 26px',overflowY:'auto',paddingBottom:76}}>
+        {sec==='overview'&&<OverviewSec user={user} groups={groups} onAI={()=>setModal('ai')} onPremium={()=>setModal('premium')}/>}
+        {sec==='edit'&&<EditSec/>}
+        {sec==='id'&&<IDSec/>}
+        {sec==='payments'&&<PaymentsSec onAddNew={()=>setModal('addPM')}/>}
+        {sec==='analytics'&&<AnalyticsSec user={user}/>}
+        {sec==='groups'&&<MyGroupsSec groups={groups} userId={user.id}/>}
+      </div>
+      {modal==='premium'&&<PremiumModal onClose={()=>setModal(null)}/>}
+      {modal==='ai'&&<AIAdvisor onClose={()=>setModal(null)}/>}
+      {modal==='addPM'&&<AddPMModal onClose={()=>setModal(null)}/>}
+    </div>
+  )
+}
+
+function OverviewSec({user,groups,onAI,onPremium}:any) {
+  const ver=VER[user.verificationStatus as keyof typeof VER]??VER.unverified
+  const otr=user.totalPayments?Math.round((user.onTimePayments/user.totalPayments)*100):0
+  return <div>
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:15,padding:22,marginBottom:20,display:'flex',gap:18,alignItems:'flex-start',flexWrap:'wrap'}}>
+      <Avatar initials={(user.name??'ME').slice(0,2).toUpperCase()} size={68} score={user.trustScore} premium={user.isPremium} src={user.avatarUrl??undefined}/>
+      <div style={{flex:1,minWidth:160}}>
+        <div style={{display:'flex',alignItems:'center',gap:9,flexWrap:'wrap',marginBottom:5}}><span style={{fontSize:22,fontWeight:900,color:C.text,fontFamily:FD}}>{user.name??'Member'}</span>{user.isPremium&&<Tag c={C.gold}>⭐ Premium</Tag>}<Tag c={ver.c}>{ver.i} {ver.l}</Tag></div>
+        <div style={{fontSize:12.5,color:C.sub,marginBottom:9}}>{user.phone} · Since {user.createdAt?.split('T')[0]}</div>
+        <div style={{display:'flex',alignItems:'center',gap:8}}><div style={{width:100}}><Bar val={user.trustScore} max={100} color={tCol(user.trustScore)} h={6}/></div><span style={{fontSize:12.5,color:tCol(user.trustScore),fontWeight:700}}>Trust {user.trustScore} — {tLbl(user.trustScore)}</span></div>
+      </div>
+    </div>
+    <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:11,marginBottom:20}}>
+      {[{i:'💰',l:'Contributed',v:fmts(user.totalContributed),c:C.teal},{i:'🎯',l:'Collected',v:fmts(user.totalCollected),c:C.green},{i:'✅',l:'On-Time',v:`${otr}%`,c:C.gold},{i:'👥',l:'Groups',v:groups.length,c:C.blue},{i:'🔄',l:'Rounds',v:user.roundsCompleted,c:C.text},{i:'🔥',l:'Streak',v:`${user.streak}r`,c:C.orange}].map((s:any)=><div key={s.l} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:'13px 14px'}}><div style={{fontSize:18,marginBottom:5}}>{s.i}</div><div style={{fontSize:10,color:C.muted,textTransform:'uppercase',letterSpacing:'.07em',marginBottom:3}}>{s.l}</div><div style={{fontSize:20,fontWeight:900,color:s.c,fontFamily:FD}}>{s.v}</div></div>)}
+    </div>
+    <div style={{background:`${C.teal}0a`,border:`1px solid ${C.tealD}`,borderRadius:13,padding:'14px 18px',display:'flex',alignItems:'center',gap:13,flexWrap:'wrap'}}>
+      <div style={{width:42,height:42,borderRadius:'50%',background:`linear-gradient(135deg,${C.teal},#a78bfa)`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:20,flexShrink:0}}>🤖</div>
+      <div style={{flex:1}}><div style={{fontSize:14,fontWeight:800,color:C.text}}>AI Susu Advisor</div><div style={{fontSize:12,color:C.sub,marginTop:2}}>Real-time group analysis · Risk alerts · Reminder drafts</div></div>
+      <Btn sm v="outline" onClick={onAI}>Open Advisor</Btn>
+    </div>
+  </div>
+}
+
+function EditSec() {
+  const {user}=useStore(); const {mutate:update,isPending}=useUpdateProfile(); const {mutate:upload,isPending:uploading}=useUploadAvatar()
+  const [name,setName]=useState(user?.name??''); const fileRef=useRef<HTMLInputElement>(null)
+  return <div style={{maxWidth:440}}>
+    <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:18}}>Edit Profile</h2>
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:22}}>
+      <div style={{marginBottom:14}}><Lbl>Full Name</Lbl><Inp value={name} onChange={setName} placeholder="Your full name"/></div>
+      <div style={{marginBottom:22}}><Lbl>Profile Photo</Lbl>
+        <div style={{display:'flex',alignItems:'center',gap:13,padding:'12px 13px',background:C.sf,border:`2px dashed ${C.border}`,borderRadius:10,cursor:'pointer'}} onClick={()=>fileRef.current?.click()}>
+          <Avatar initials={(user?.name??'ME').slice(0,2).toUpperCase()} size={50} score={user?.trustScore} src={user?.avatarUrl??undefined}/>
+          <div style={{flex:1}}><div style={{fontSize:13,color:C.text,fontWeight:700}}>{uploading?'Uploading…':'Upload photo'}</div><div style={{fontSize:11.5,color:C.muted}}>JPG / PNG · Max 5MB</div></div>
+          {uploading?<Spin size={20}/>:<Btn sm v="ghost">Browse</Btn>}
+        </div>
+        <input ref={fileRef} type="file" accept="image/*" style={{display:'none'}} onChange={e=>{const f=e.target.files?.[0];if(f)upload(f)}}/>
+      </div>
+      <Btn full loading={isPending} disabled={!name.trim()} onClick={()=>update({name})}>Save Changes</Btn>
+    </div>
+  </div>
+}
+
+function IDSec() {
+  const {user}=useStore(); const {mutate:submit,isPending}=useSubmitId()
+  const [selectedDoc, setSelectedDoc] = useState<string | null>(null)
+  const fileRef = useRef<HTMLInputElement>(null)
+  
+  const ver=VER[user?.verificationStatus as keyof typeof VER]??VER.unverified
+  const DOCS=["Ghana Card / National ID","International Passport","Driver's Licence","Voter's ID Card","SSNIT Card"]
+
+  const onSelectDoc = (doc: string) => {
+    if (isPending) return
+    setSelectedDoc(doc)
+    fileRef.current?.click()
+  }
+
+  const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0]
+    if (file && selectedDoc) {
+      submit({ file, docType: selectedDoc })
+    }
+  }
+
+  return <div style={{maxWidth:460}}>
+    <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:5}}>ID Verification</h2>
+    <p style={{fontSize:13,color:C.sub,marginBottom:18}}>Verified members earn higher trust scores and unlock premium group access.</p>
+    <div style={{background:C.card,border:`2px solid ${ver.c}28`,borderRadius:13,padding:17,marginBottom:16}}>
+      <div style={{display:'flex',alignItems:'center',gap:11}}><div style={{width:42,height:42,borderRadius:10,background:`${ver.c}16`,border:`1px solid ${ver.c}28`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:20}}>{ver.i}</div><div><div style={{fontSize:14,fontWeight:800,color:ver.c}}>{ver.l}</div><div style={{fontSize:12,color:C.sub}}>{user?.verificationStatus==='pending'?'Under review — Expect a response within 24-48 hours':user?.verificationStatus==='verified'?'Your identity is fully verified':'Upload a government-issued ID to get verified'}</div></div></div>
+    </div>
+    {user?.verificationStatus!=='verified'&&<div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:13,padding:18}}>
+      <div style={{fontSize:14.5,fontWeight:800,color:C.text,marginBottom:12}}>Choose Document</div>
+      <input ref={fileRef} type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={onFileChange}/>
+      {DOCS.map(doc=><div key={doc} onClick={()=>onSelectDoc(doc)} style={{display:'flex',alignItems:'center',gap:10,padding:'11px 13px',background:C.sf,border:`1px solid ${C.border}`,borderRadius:9,marginBottom:7,cursor:isPending?'not-allowed':'pointer',opacity:isPending ? 0.5 : 1,transition:'border-color .15s'}} onMouseEnter={e=>{if(!isPending)(e.currentTarget as HTMLElement).style.borderColor=C.teal}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.borderColor=C.border}}>
+        <span style={{fontSize:18}}>🪪</span><span style={{flex:1,fontSize:13,color:C.text}}>{doc}</span>{isPending && selectedDoc === doc ?<Spin size={16}/>:<span style={{fontSize:12.5,color:C.teal}}>Upload -&gt;</span>}
+      </div>)}
+      <div style={{marginTop:12,fontSize:11.5,color:C.muted,lineHeight:1.7,padding:'9px 12px',background:C.sf,borderRadius:8}}>🔒 Encrypted and securely reviewed by Susu administrators. Never shared with group members.</div>
+    </div>}
+  </div>
+}
+
+function PaymentsSec({onAddNew}:{onAddNew():void}) {
+  const {data:methods=[],isLoading}=usePaymentMethods(); const {mutate:del}=useDeletePaymentMethod()
+  return <div style={{maxWidth:460}}>
+    <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:18}}>Payment Methods</h2>
+    {isLoading&&[0,1].map(i=><div key={i} style={{marginBottom:9}}><Skeleton h={58} r={12}/></div>)}
+    {methods.map((pm:PaymentMethod)=><div key={pm.id} style={{background:C.card,border:`1px solid ${pm.isDefault?C.tealD:C.border}`,borderRadius:12,padding:'13px 15px',marginBottom:9,display:'flex',alignItems:'center',gap:11}}>
+      <div style={{width:40,height:40,borderRadius:10,background:`${C.gold}12`,border:`1px solid ${C.gold}22`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:20}}>{pm.type==='momo'?'📱':'🏦'}</div>
+      <div style={{flex:1}}><div style={{fontSize:13.5,fontWeight:800,color:C.text}}>{pm.provider}</div><div style={{fontSize:12,color:C.sub}}>{pm.number}</div></div>
+      {pm.isDefault&&<Tag c={C.green}>Default</Tag>}
+      {!pm.isDefault&&<button onClick={()=>del(pm.id)} style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:20,lineHeight:1}}>×</button>}
+    </div>)}
+    <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:9,marginTop:12}}>
+      {[{i:'📱',l:'Add MoMo',s:'MTN, Vodafone, AirtelTigo'},{i:'🏦',l:'Add Bank',s:'GCB, Ecobank, Stanbic…'}].map(a=><div key={a.l} onClick={onAddNew} style={{background:C.sf,border:`2px dashed ${C.border}`,borderRadius:12,padding:'14px 11px',textAlign:'center',cursor:'pointer',transition:'border-color .15s'}} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.borderColor=C.teal} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.borderColor=C.border}>
+        <div style={{fontSize:26,marginBottom:6}}>{a.i}</div><div style={{fontSize:13,fontWeight:800,color:C.text}}>{a.l}</div><div style={{fontSize:11,color:C.muted}}>{a.s}</div>
+      </div>)}
+    </div>
+  </div>
+}
+
+function AnalyticsSec({user}:any) {
+  const {data:txs=[],isLoading}=useTxHistory()
+  const monthly:Record<string,{paid:number,ok:boolean}>={};
+  txs.filter((t:any)=>t.type==='contribution'&&t.status==='success').forEach((t:any)=>{const m=(t.confirmedAt??t.initiatedAt??'').slice(0,7);if(!m)return;if(!monthly[m])monthly[m]={paid:0,ok:false};monthly[m].paid+=Number(t.amount);if(t.confirmedAt)monthly[m].ok=true})
+  const history=Object.entries(monthly).slice(-6).map(([k,v])=>({m:new Date(k+'-01').toLocaleString('default',{month:'short'}),p:v.paid,ok:v.ok}))
+  const maxP=Math.max(...history.map(h=>h.p),1); const otr=user.totalPayments?Math.round((user.onTimePayments/user.totalPayments)*100):0
+  return <div>
+    <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:18}}>Analytics</h2>
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:20,marginBottom:14}}>
+      <div style={{fontSize:14,fontWeight:800,color:C.text,marginBottom:18}}>Payment History</div>
+      {isLoading?<Skeleton h={100}/>:history.length===0?<div style={{textAlign:'center',color:C.muted,padding:'20px 0',fontSize:13}}>No payment history yet</div>:<div style={{display:'flex',gap:9,alignItems:'flex-end',height:110}}>
+        {history.map((h,i)=>{const ht=Math.max(16,Math.round((h.p/maxP)*88));return <div key={i} style={{flex:1,display:'flex',flexDirection:'column',alignItems:'center',gap:3}}>
+          <div style={{fontSize:10,fontWeight:700,color:h.ok?C.green:C.red}}>{fmts(h.p)}</div>
+          <div style={{width:'100%',height:ht,background:h.ok?`${C.green}32`:`${C.red}20`,borderRadius:'4px 4px 0 0'}}/>
+          <div style={{fontSize:10,color:C.muted}}>{h.m}</div><div style={{fontSize:9,color:h.ok?C.green:C.red,fontWeight:700}}>{h.ok?'✓':'Late'}</div>
+        </div>})}
+      </div>}
+    </div>
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:20,marginBottom:14}}>
+      <div style={{fontSize:14,fontWeight:800,color:C.text,marginBottom:14}}>Trust Score Breakdown</div>
+      {[{l:'On-time payments',sc:Math.min(40,Math.round(otr*.4)),max:40,c:C.green},{l:'Full payment rate',sc:Math.min(30,user.roundsCompleted*3),max:30,c:C.teal},{l:'Rounds completed',sc:Math.min(20,user.roundsCompleted*2),max:20,c:C.blue},{l:'Group loyalty',sc:Math.min(10,user.streak),max:10,c:C.gold}].map(f=><div key={f.l} style={{marginBottom:10}}>
+        <div style={{display:'flex',justifyContent:'space-between',fontSize:12.5,color:C.sub,marginBottom:4}}><span>{f.l}</span><span style={{color:f.c,fontWeight:700}}>{f.sc}/{f.max}</span></div>
+        <Bar val={f.sc} max={f.max} color={f.c} h={7}/>
+      </div>)}
+      <Divr/><div style={{textAlign:'right',fontSize:19,fontWeight:900,color:tCol(user.trustScore)}}>Total: {user.trustScore}/100 — {tLbl(user.trustScore)}</div>
+    </div>
+  </div>
+}
+
+function MyGroupsSec({groups,userId}:any) {
+  return <div>
+    <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:18}}>Groups Joined</h2>
+    {groups.length===0&&<div style={{color:C.muted,fontSize:13,padding:'20px 0'}}>No groups yet</div>}
+    {groups.map((g:any)=>{
+      const me=g.members?.find((m:any)=>m.userId===userId); const aM=g.members?.filter((m:any)=>m.status==='active'&&!m.waitlist)??[]
+      const stC=g.cycleStatus==='active'?C.green:g.cycleStatus==='filling'?C.gold:C.muted
+      return <div key={g.id} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:18,marginBottom:12}}>
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:12}}>
+          <div style={{display:'flex',alignItems:'center',gap:10}}><span style={{fontSize:24}}>{g.emoji}</span><div><div style={{fontSize:15,fontWeight:900,color:C.text,fontFamily:FD}}>{g.name}</div><div style={{fontSize:12,color:C.sub}}>Position #{me?.position??'—'}</div></div></div>
+          <Tag c={stC}>{g.cycleStatus}</Tag>
+        </div>
+        <div style={{display:'grid',gridTemplateColumns:'repeat(3,1fr)',gap:9,marginBottom:g.cycleStatus==='active'?11:0}}>
+          {[{l:'Contribution',v:fmts(g.amount)},{l:'Pot',v:fmts(g.amount*aM.length)},{l:'Frequency',v:g.frequency}].map((s:any)=><div key={s.l} style={{textAlign:'center',background:C.sf,borderRadius:8,padding:'8px 5px'}}><div style={{fontSize:9.5,color:C.muted,textTransform:'uppercase',letterSpacing:'.06em'}}>{s.l}</div><div style={{fontSize:13.5,fontWeight:800,color:C.text,marginTop:2}}>{s.v}</div></div>)}
+        </div>
+        {g.cycleStatus==='active'&&<><Bar val={g.currentRound} max={aM.length} color={C.teal}/><div style={{fontSize:11,color:C.muted,marginTop:4}}>Round {g.currentRound}/{aM.length}</div></>}
+      </div>
+    })}
+  </div>
+}
+
+function AddPMModal({onClose}:{onClose():void}) {
+  const {mutate:add,isPending}=useAddPaymentMethod()
+  const [type,setType]=useState<'momo'|'bank'>('momo'); const [prov,setProv]=useState('MTN MoMo'); const [num,setNum]=useState(''); const [label,setLabel]=useState(''); const [isDef,setDef]=useState(false)
+  const MOMO=['MTN MoMo','Vodafone Cash','AirtelTigo Money','Orange Money','Wave']; const BANKS=['GCB Bank','Ecobank Ghana','Stanbic Bank','Fidelity Bank','Access Bank','UBA Ghana']
+  const save=()=>{ if(!num.trim())return; add({type,provider:prov,number:num,label:label||(type==='momo'?`${prov} · ${num.slice(-4)}`:`${prov} · ****${num.slice(-4)}`),isDefault:isDef}); onClose() }
+  return <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.88)',zIndex:600,display:'flex',alignItems:'center',justifyContent:'center',padding:16,backdropFilter:'blur(5px)'}} onClick={onClose}>
+    <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:20,maxWidth:440,width:'100%',padding:24}} onClick={e=>e.stopPropagation()}>
+      <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',marginBottom:20}}><div style={{fontSize:18,fontWeight:900,color:C.text,fontFamily:FD}}>Add Payment Method</div><button onClick={onClose} style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:26,lineHeight:1}}>×</button></div>
+      <div style={{display:'grid',gridTemplateColumns:'1fr 1fr',gap:9,marginBottom:14}}>
+        {[{id:'momo',i:'📱',l:'Mobile Money'},{id:'bank',i:'🏦',l:'Bank Transfer'}].map(m=><div key={m.id} onClick={()=>setType(m.id as any)} style={{background:type===m.id?`${C.teal}10`:C.sf,border:`2px solid ${type===m.id?C.teal:C.border}`,borderRadius:10,padding:'11px 9px',textAlign:'center',cursor:'pointer'}}><div style={{fontSize:22,marginBottom:4}}>{m.i}</div><div style={{fontSize:12.5,fontWeight:700,color:C.text}}>{m.l}</div></div>)}
+      </div>
+      <div style={{marginBottom:11}}><Lbl>Provider</Lbl><Sel value={prov} onChange={setProv} options={(type==='momo'?MOMO:BANKS).map(b=>({v:b,l:b}))}/></div>
+      <div style={{marginBottom:11}}><Lbl>{type==='momo'?'Phone Number':'Account Number'}</Lbl><Inp value={num} onChange={setNum} placeholder={type==='momo'?'+233 24 000 0000':'0000000000'} type={type==='momo'?'tel':'text'}/></div>
+      <div style={{marginBottom:14}}><Lbl>Label (optional)</Lbl><Inp value={label} onChange={setLabel} placeholder="e.g. My MTN Number"/></div>
+      <div onClick={()=>setDef(p=>!p)} style={{display:'flex',alignItems:'center',gap:9,marginBottom:16,cursor:'pointer'}}><div style={{width:19,height:19,borderRadius:5,border:`2px solid ${isDef?C.teal:C.border}`,background:isDef?C.teal:'transparent',display:'flex',alignItems:'center',justifyContent:'center',fontSize:11}}>{isDef&&'✓'}</div><span style={{fontSize:13,color:C.sub}}>Set as default payment method</span></div>
+      <Btn full loading={isPending} disabled={!num.trim()} onClick={save} icon="✓">Save Method</Btn>
+    </div>
+  </div>
+}

@@ -1,0 +1,33 @@
+import type { Metadata, Viewport } from 'next'
+import { Providers } from '@/components/layout/Providers'
+import Script from 'next/script'
+import './globals.css'
+
+export const metadata: Metadata = {
+  title:       'Susu — Community Savings',
+  description: 'Rotating savings groups for West Africa',
+  icons:       { icon: '/favicon.ico', apple: '/icon.png' },
+  manifest:    '/manifest.json',
+  appleWebApp: {
+    capable: true,
+    statusBarStyle: 'black-translucent',
+    title: 'Susu',
+  },
+}
+export const viewport: Viewport = { width:'device-width', initialScale:1, maximumScale:1, themeColor:'#07090f' }
+
+export default function RootLayout({ children }: { children: React.ReactNode }) {
+  return (
+    <html lang="en" suppressHydrationWarning>
+      <head>
+        <link rel="preconnect" href="https://fonts.googleapis.com" />
+        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="anonymous" />
+        <link href="https://fonts.googleapis.com/css2?family=Playfair+Display:wght@700;900&family=Plus+Jakarta+Sans:wght@400;500;600;700;800&family=JetBrains+Mono:wght@500;700&display=swap" rel="stylesheet" />
+      </head>
+      <body>
+        <Script src="https://js.paystack.co/v2/inline.js" strategy="beforeInteractive" />
+        <Providers>{children}</Providers>
+      </body>
+    </html>
+  )
+}

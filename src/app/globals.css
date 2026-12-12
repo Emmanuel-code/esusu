@@ -1,0 +1,28 @@
+*,*::before,*::after{box-sizing:border-box;margin:0;padding:0}
+html{-webkit-text-size-adjust:100%;scroll-behavior:smooth}
+body{background:#07090f;color:#e8ecff;font-family:'Plus Jakarta Sans',system-ui,sans-serif;overflow-x:hidden;min-height:100vh;-webkit-font-smoothing:antialiased}
+::-webkit-scrollbar{width:3px;height:3px}
+::-webkit-scrollbar-track{background:transparent}
+::-webkit-scrollbar-thumb{background:#2e3a4e;border-radius:99px}
+input,select,textarea,button{font-family:inherit}
+input[type=number]::-webkit-inner-spin-button,
+input[type=number]::-webkit-outer-spin-button{-webkit-appearance:none;margin:0}
+select option{background:#111827;color:#e8ecff}
+a{color:inherit;text-decoration:none}
+
+@keyframes fadeUp      {from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes susu-fadeUp {from{opacity:0;transform:translateY(12px)}to{opacity:1;transform:translateY(0)}}
+@keyframes fadeIn      {from{opacity:0}to{opacity:1}}
+@keyframes susu-fadeIn {from{opacity:0}to{opacity:1}}
+@keyframes popIn       {from{transform:scale(.55);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes susu-popIn  {from{transform:scale(.55);opacity:0}to{transform:scale(1);opacity:1}}
+@keyframes spin        {to{transform:rotate(360deg)}}
+@keyframes susu-spin   {to{transform:rotate(360deg)}}
+@keyframes pulse       {0%,100%{opacity:.2}50%{opacity:1}}
+@keyframes susu-pulse  {0%,100%{opacity:.2}50%{opacity:1}}
+@keyframes slideUp     {from{opacity:0;transform:translateX(-50%) translateY(10px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+@keyframes susu-slideUp{from{opacity:0;transform:translateX(-50%) translateY(10px)}to{opacity:1;transform:translateX(-50%) translateY(0)}}
+@keyframes glow        {0%,100%{box-shadow:0 0 8px rgba(0,201,167,.3)}50%{box-shadow:0 0 22px rgba(0,201,167,.6)}}
+@keyframes susu-glow   {0%,100%{box-shadow:0 0 8px rgba(0,201,167,.3)}50%{box-shadow:0 0 22px rgba(0,201,167,.6)}}
+@keyframes shimmer     {from{background-position:-200% center}to{background-position:200% center}}
+@keyframes susu-shimmer{from{background-position:-200% center}to{background-position:200% center}}
