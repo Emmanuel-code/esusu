@@ -4,14 +4,14 @@ import Script from 'next/script'
 import './globals.css'
 
 export const metadata: Metadata = {
-  title:       'Susu — Community Savings',
+  title:       'eSusu — Community Savings',
   description: 'Rotating savings groups in Ghana',
   icons:       { icon: [{ url:'/favicon.ico', sizes:'32x32' }, { url:'/icon-192.png', sizes:'192x192', type:'image/png' }], apple: '/icon-192.png' },
   manifest:    '/manifest.json',
   appleWebApp: {
     capable: true,
     statusBarStyle: 'black-translucent',
-    title: 'Susu',
+    title: 'eSusu',
   },
 }
 export const viewport: Viewport = { width:'device-width', initialScale:1, themeColor:'#07090f' }

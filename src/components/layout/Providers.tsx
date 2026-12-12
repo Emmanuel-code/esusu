@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
 import { useEffect, useState } from 'react'
 import { ToastContainer, ErrorBoundary } from '@/components/ui'
+import { InstallPrompt } from '@/components/layout/InstallPrompt'
 
 function OfflineBanner() {
   const [offline, setOffline] = useState(false)
@@ -38,6 +39,7 @@ export function Providers({ children }: { children: React.ReactNode }) {
       <ErrorBoundary>
         <OfflineBanner />
         {children}
+        <InstallPrompt />
         <ToastContainer />
       </ErrorBoundary>
       {process.env.NODE_ENV === 'development' && <ReactQueryDevtools initialIsOpen={false} buttonPosition="bottom-left" />}
