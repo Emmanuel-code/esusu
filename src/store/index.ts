@@ -8,17 +8,19 @@ export const useStore = create<AppStore>()(
     persist(
       (set) => ({
         user:null, groups:[], notifications:[], toasts:[], isBooting:true,
-        setUser:    (user)  => set({ user }),
+        // Shape guards: a malformed/offline response must never wipe
+        // the signed-in user, groups or notifications already shown.
+        setUser:    (user)  => { if (user === null || (typeof user === 'object' && (user as User).id)) set({ user }) },
         setBooting: (v)     => set({ isBooting: v }),
         reset:      ()      => set({ user:null, groups:[], notifications:[], toasts:[] }),
-        setGroups:  (groups)=> set({ groups }),
-        updateGroup:(group) => set(s=>({ groups: s.groups.map(g=>g.id===group.id?group:g) })),
-        addGroup:   (group) => set(s=>({ groups: [group, ...s.groups] })),
-        setNotifications: (notifications) => set({ notifications }),
+        setGroups:  (groups)=> { if (Array.isArray(groups)) set({ groups: groups.filter(g => g && g.id) }) },
+        updateGroup:(group) => { if (group && group.id) set(s=>({ groups: s.groups.map(g=>g.id===group.id?group:g) })) },
+        addGroup:   (group) => { if (group && group.id) set(s=>({ groups: [group, ...s.groups.filter(g=>g.id!==group.id)] })) },
+        setNotifications: (notifications) => { if (Array.isArray(notifications)) set({ notifications: notifications.filter(n => n && n.id) }) },
         markRead: (id) => set(s=>({
           notifications: s.notifications.map(n=>(id==='all'||n.id===id)?{...n,read:true}:n)
         })),
-        addNotification: (n) => set(s=>({ notifications: [n,...s.notifications] })),
+        addNotification: (n) => { if (n && n.id) set(s=>({ notifications: [n,...s.notifications.filter(x=>x.id!==n.id)] })) },
         addToast: (msg, type='info') => {
           const id = Math.random().toString(36).slice(2)
           set(s=>({ toasts: [...s.toasts,{id,msg,type}] }))

@@ -1,8 +1,40 @@
 import axios, { type AxiosInstance, type AxiosError } from 'axios'
 import type { ApiResponse, AuthResponse, Group, User, Notification, PaymentMethod, Transaction, PaystackInitResponse } from '@/types'
+import { useStore } from '@/store'
 
 const BASE = process.env.NEXT_PUBLIC_APP_URL ?? ''
 const KEY  = 'susu_token'
+
+export const OFFLINE_MSG = 'Could not reach eSusu. Check your connection and try again — nothing was saved.'
+export const BAD_SHAPE_MSG = 'eSusu sent back something unexpected (you may be offline, or the service is down). Nothing was changed — please try again.'
+
+/** Clear every local trace of the session: token, middleware cookie,
+ *  and the persisted user in the zustand store. Used on 401 so an
+ *  expired token cannot lock the user in a redirect loop. */
+export function clearSession() {
+  if (typeof window === 'undefined') return
+  try { localStorage.removeItem(KEY) } catch {}
+  try { localStorage.removeItem('susu-store') } catch {}
+  document.cookie = 'susu_token=; path=/; max-age=0; SameSite=Lax'
+  // Reset the in-memory store too (the store imports nothing from
+  // here, so there is no cycle).
+  try { useStore.getState().reset() } catch {}
+}
+
+const PUBLIC_PATHS = ['/', '/auth', '/support', '/privacy', '/terms', '/rules', '/invite', '/join', '/offline']
+let redirectingToAuth = false
+function handle401(hadToken: boolean) {
+  clearSession()
+  if (typeof window === 'undefined' || redirectingToAuth) return
+  const path = window.location.pathname
+  // A 401 on the sign-in screen itself (wrong password/code) or on a
+  // public page must never redirect — that is the lockout loop. Only
+  // bounce an expired session out of the signed-in app, once.
+  if (!hadToken) return
+  if (PUBLIC_PATHS.some(p => path === p || path.startsWith(p + '/'))) return
+  redirectingToAuth = true
+  window.location.href = '/auth?expired=1'
+}
 
 export const adminApi = {
   overview:    () => get<{ totalUsers: number; activeGroups: number; pendingVerifications: number; totalLiquidity: number; recentLogs: any[] }>('/api/admin/overview'),
@@ -30,21 +62,60 @@ http.interceptors.request.use(cfg => {
 http.interceptors.response.use(
   r => r,
   (err: AxiosError<ApiResponse>) => {
-    if (err.response?.status === 401) {
-      token.clear()
-      if (typeof window!=='undefined') window.location.href = '/auth'
-    }
+    if (err.response?.status === 401) handle401(!!token.get())
     return Promise.reject(err)
   }
 )
 
+/** Validate the {data,error} envelope. A non-JSON body (offline
+ *  fallback page, proxy error page, captive portal), a missing
+ *  envelope, an error field on a 2xx, or null/undefined data are all
+ *  ERRORS — never a successful empty result. Callers must not wipe
+ *  user/groups/notifications on the back of one of these. */
+function parseEnvelope<T>(payload: unknown): { data: T | null; error: string | null } {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload))
+    return { data: null, error: BAD_SHAPE_MSG }
+  const env = payload as Partial<ApiResponse<T>>
+  if (!('data' in env) && !('error' in env))
+    return { data: null, error: BAD_SHAPE_MSG }
+  if (env.error) return { data: null, error: String(env.error) }
+  if (env.data === undefined || env.data === null)
+    return { data: null, error: BAD_SHAPE_MSG }
+  return { data: env.data as T, error: null }
+}
+
+function errorFromAxios<T>(e: unknown, fallback: string): { data: T | null; error: string } {
+  const ax = e as AxiosError<ApiResponse>
+  if (!ax.response) return { data: null, error: OFFLINE_MSG } // network / timeout / offline
+  const serverError = (ax.response.data as ApiResponse | undefined)?.error
+  if (typeof serverError === 'string' && serverError) return { data: null, error: serverError }
+  return { data: null, error: `${fallback} (error ${ax.response.status}). Please try again.` }
+}
+
+/** Throw on an error/malformed result. Mutation wrappers use this so
+ *  React Query onSuccess (and its success toast) can never fire for a
+ *  request the server actually rejected. */
+export function unwrap<T>(res: { data: T | null; error: string | null }, fallback = 'Request failed'): T {
+  if (res.error) throw new Error(res.error)
+  if (res.data === undefined || res.data === null) throw new Error(fallback)
+  return res.data
+}
+
 async function req<T>(method:'GET'|'POST'|'PATCH'|'DELETE', path:string, body?:unknown) {
   try {
     const r = await http.request<ApiResponse<T>>({ method, url:path, data:body })
-    return { data:r.data.data, error:null }
+    return parseEnvelope<T>(r.data)
   } catch(e) {
-    const ax = e as AxiosError<ApiResponse>
-    return { data:null as T|null, error:ax.response?.data?.error ?? ax.message ?? 'Request failed' }
+    return errorFromAxios<T>(e, 'Request failed')
+  }
+}
+
+async function upload<T>(path: string, fd: FormData, fallback: string) {
+  try {
+    const r = await http.post<ApiResponse<T>>(path, fd, { headers: { 'Content-Type': 'multipart/form-data' } })
+    return parseEnvelope<T>(r.data)
+  } catch (e) {
+    return errorFromAxios<T>(e, fallback)
   }
 }
 
@@ -69,7 +140,7 @@ export const groupsApi = {
   exit:           (gid:string, d:unknown)     => post(`/api/groups/${gid}/exit`, d),
   markPaid:       (gid:string, d:unknown)     => post(`/api/groups/${gid}/mark-paid`, d),
   promoteWaitlist:(gid:string, mid:string)    => post(`/api/groups/${gid}/promote`, { memberId:mid }),
-  completeRound:  (gid:string, rid:string)    => post(`/api/groups/${gid}/complete-round`, { roundId:rid }),
+  completeRound:  (gid:string, rid:string, opts?:Record<string,unknown>) => post(`/api/groups/${gid}/complete-round`, { roundId:rid, ...(opts ?? {}) }),
   joinByCode:     (code:string, acceptedRulesVersion:number) => post('/api/groups/join', { inviteCode:code, acceptedRulesVersion }),
   requestGuarantor:(gid:string, d:unknown)     => post(`/api/groups/${gid}/guarantor`, d),
   respondGuarantor:(gid:string, d:unknown)     => post(`/api/groups/${gid}/guarantor/respond`, d),
@@ -95,33 +166,17 @@ export const aiApi = {
 export const usersApi = {
   profile:       ()           => get<User>('/api/users/profile'),
   updateProfile: (d:unknown)  => patch<User>('/api/users/profile', d),
-  submitId: async (file: File, docType: string, idNumber: string) => {
+  submitId: (file: File, docType: string, idNumber: string) => {
     const fd = new FormData(); fd.append('file', file); fd.append('docType', docType); fd.append('idNumber', idNumber)
-    try {
-      const r = await http.post<ApiResponse<{ status: string }>>('/api/users/verify-id', fd, {
-        headers: { 'Content-Type': 'multipart/form-data' }
-      })
-      return { data: r.data.data, error: null }
-    } catch (e) {
-      const ax = e as AxiosError<ApiResponse>
-      return { data: null, error: ax.response?.data?.error ?? 'Submission failed' }
-    }
+    return upload<{ status: string }>('/api/users/verify-id', fd, 'Submission failed')
   },
   notifications: ()           => get<Notification[]>('/api/users/notifications'),
   debts:         ()           => get<any[]>('/api/users/debts'),
   markRead:      (id:string)  => patch(`/api/users/notifications/${id}/read`, {}),
   markAllRead:   ()           => patch('/api/users/notifications/read-all', {}),
-  uploadAvatar: async (file:File) => {
+  uploadAvatar: (file:File) => {
     const fd = new FormData(); fd.append('file', file)
-    try {
-      const r = await http.post<ApiResponse<{ url:string }>>('/api/users/upload-avatar', fd, {
-        headers:{ 'Content-Type':'multipart/form-data' }
-      })
-      return { data:r.data.data, error:null }
-    } catch(e) {
-      const ax = e as AxiosError<ApiResponse>
-      return { data:null, error:ax.response?.data?.error ?? 'Upload failed' }
-    }
+    return upload<{ url:string }>('/api/users/upload-avatar', fd, 'Upload failed')
   },
 }
 

@@ -4,11 +4,11 @@ import { useRouter } from 'next/navigation'
 import { useJoinByCode, syncTokenFromCookie } from '@/hooks'
 import { Btn } from '@/components/ui'
 import Link from 'next/link'
-import { groupRulesSnapshot, CURRENT_RULES_VERSION } from '@/lib/failsafe'
+import { groupRulesSnapshot, chargeBreakdown, effectivePlatformFeePercent, TRANSFER_FEE_GHS } from '@/lib/failsafe'
 
 const C = { bg: '#07090f', card: '#111827', sf: '#0c0f1c', border: '#1e2a3a', teal: '#00c9a7', gold: '#f5a623', text: '#e8ecff', sub: '#7a8aaa', red: '#ff4d6d' }
 const FD = "'Playfair Display',Georgia,serif"
-const fmts = (n: number) => `GH₵ ${Number(n).toLocaleString('en-GH', { maximumFractionDigits: 2 })}`
+const fmts = (n: number) => `GH₵${Number(n).toFixed(2)}`
 
 export interface JoinGroupInfo {
   name: string; amount: number; frequency: string; collateral: number
@@ -41,6 +41,10 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
     trustedCircle: group.trusted_circle, rulesVersion: group.rules_version,
   })
 
+  const feePct = effectivePlatformFeePercent(group.platform_fee_percent)
+  const netPot = Math.round((pot - pot * feePct / 100) * 100) / 100
+  const payTotal = chargeBreakdown(group.amount, 'contribution').total
+
   const handleJoin = async () => {
     setErr('')
     try {
@@ -66,7 +70,7 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
               ['Contribution', `${fmts(group.amount)} / ${group.frequency}`],
               ['Pot per round', fmts(pot)],
               ['Members', `${activeCount} / ${group.max_members} joined`],
-              ['Collateral', group.collateral > 0 ? fmts(group.collateral) : 'None'],
+              ['Security money', group.collateral > 0 ? fmts(group.collateral) : 'See rules below'],
             ].map(([k, v]) => (
               <div key={k} style={{ textAlign: 'center' }}>
                 <dt style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', fontWeight: 700, marginBottom: 4 }}>{k}</dt>
@@ -74,6 +78,12 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
               </div>
             ))}
           </dl>
+          <div style={{ textAlign: 'left', background: C.sf, border: `1px solid ${C.teal}55`, borderRadius: 12, padding: '14px 16px', marginBottom: 14, fontSize: 14, color: C.sub, lineHeight: 1.65 }}>
+            <div><strong style={{ color: C.text }}>Pay:</strong> {fmts(group.amount)} every {group.frequency} round ({fmts(payTotal)} with the payment fee), including after you collect.</div>
+            <div><strong style={{ color: C.text }}>Collect:</strong> {fmts(netPot)} net pot when it is your round ({fmts(pot)} pot minus {feePct}% platform fee; Premium collects {fmts(pot)}).</div>
+            <div><strong style={{ color: C.text }}>Fees:</strong> {feePct}% platform fee on payouts (Premium 0%); the GH₵{TRANSFER_FEE_GHS.toFixed(2)} transfer cost is paid by the platform, never taken from you.</div>
+            <div><strong style={{ color: C.text }}>If you miss:</strong> after {group.grace_days ?? 5} grace day(s) a {fmts(group.late_fee ?? 0)} late fee applies and is not waived by paying later; collecting then stopping means your security money covers what you owe.</div>
+          </div>
           <div style={{ textAlign: 'left', background: C.sf, border: `1px solid ${C.border}`, borderRadius: 12, padding: '14px 16px', marginBottom: 18 }}>
             <div style={{ fontSize: 13, fontWeight: 900, color: C.text, marginBottom: 8 }}>
               Group rules (version {rules.rulesVersion}){group.trusted_circle ? ' · Trusted/family circle' : ''}
@@ -91,17 +101,17 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
           ) : !loggedIn ? (
             <>
               <p style={{ fontSize: 13, color: C.sub, lineHeight: 1.6, marginBottom: 16, textAlign: 'center' }}>Sign in or create an account first — you will come back here to confirm before anything is joined.</p>
-              <Btn full onClick={() => router.push(`/auth?invite=${encodeURIComponent(code)}`)}>Sign in to continue</Btn>
+              <Btn style={{minHeight:48}} full onClick={() => router.push(`/auth?invite=${encodeURIComponent(code)}`)}>Sign in to continue</Btn>
             </>
           ) : (
             <>
-              <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 13, color: C.sub, lineHeight: 1.6, marginBottom: 16, cursor: 'pointer' }}>
+              <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 13, color: C.sub, lineHeight: 1.6, marginBottom: 16, cursor: 'pointer', minHeight: 48 }}>
                 <input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} style={{ marginTop: 3, width: 16, height: 16, flexShrink: 0 }} />
                 <span>I accept these group rules (version {rules.rulesVersion}) and the Susu Rules. I will pay {fmts(group.amount)} every {group.frequency} round, including after I have collected my pot. No verified ID means no payout.</span>
               </label>
               {err && <div role="alert" style={{ color: C.red, fontSize: 13, background: `${C.red}12`, border: `1px solid ${C.red}28`, borderRadius: 10, padding: '10px 14px', marginBottom: 14 }}>{err}</div>}
-              <Btn full loading={join.isPending} disabled={!confirm} onClick={handleJoin}>Confirm &amp; Join {group.name}</Btn>
-              <button type="button" onClick={() => router.push('/home')} style={{ width: '100%', marginTop: 12, background: 'none', border: 'none', color: C.sub, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Not now</button>
+              <Btn style={{minHeight:48}} full loading={join.isPending} disabled={!confirm} onClick={handleJoin}>Confirm &amp; Join {group.name}</Btn>
+              <button type="button" onClick={() => router.push('/home')} style={{ width: '100%', marginTop: 12, background: 'none', border: 'none', color: C.sub, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', minHeight: 48 }}>Not now</button>
             </>
           )}
         </div>

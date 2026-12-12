@@ -29,7 +29,7 @@ collected. Money moves through Paystack (mobile money, GHS).
 cp .env.example .env.local   # fill in every required variable
 npm install
 npx supabase start           # local Supabase
-npx supabase db push         # migrations 001–009 (009 = P0 money-leak fixes; required)
+npx supabase db push         # migrations 001–011 (009 = P0 money-leak fixes, 010 = monetization, 011 = security guards; all required)
 npm run db:seed              # local only — refuses non-localhost URLs
 npm run dev                  # http://localhost:3000
 ```

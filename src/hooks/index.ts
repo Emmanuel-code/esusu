@@ -1,7 +1,7 @@
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { createClient } from '@/lib/supabase/client'
-import { authApi, groupsApi, paymentsApi, usersApi, token, aiApi, adminApi } from '@/lib/api'
+import { authApi, groupsApi, paymentsApi, usersApi, token, aiApi, adminApi, unwrap, clearSession, BAD_SHAPE_MSG } from '@/lib/api'
 import { useStore } from '@/store'
 import type { User, Notification, PaymentMethod, Transaction } from '@/types'
  
@@ -17,6 +17,34 @@ export const QK = {
   adminOverview: ['admin', 'overview'] as const,
 }
 
+
+// Shape guards: an offline/non-JSON/malformed response is an error
+// state (retry), never an empty list that wipes what's on screen.
+const isObj = (v: unknown): v is Record<string, any> => !!v && typeof v === 'object' && !Array.isArray(v)
+function expectArray<T>(res: { data: T[] | null; error: string | null }): T[] {
+  const d = unwrap(res, BAD_SHAPE_MSG)
+  if (!Array.isArray(d)) throw new Error(BAD_SHAPE_MSG)
+  return d
+}
+function expectObj<T extends { id?: string }>(res: { data: T | null; error: string | null }): T {
+  const d = unwrap(res, BAD_SHAPE_MSG)
+  if (!isObj(d) || !d.id) throw new Error(BAD_SHAPE_MSG)
+  return d
+}
+/** Auth/payment callers (auth page, PaymentFlow, group modals — not
+ *  all owned here) read res.error instead of catching, so those
+ *  mutations keep the {data,error} contract. But a malformed
+ *  "success" (no user/token/reference) is converted to an error so
+ *  nobody navigates or celebrates on the back of it. */
+function guardAuth<T extends { user?: any; accessToken?: string; needsEmailVerification?: boolean }>(
+  res: { data: T | null; error: string | null }, needToken: boolean,
+): { data: T | null; error: string | null } {
+  if (res.error) return res
+  if (res.data?.needsEmailVerification) return res
+  if (!isObj(res.data) || !res.data.user?.id || (needToken && !res.data.accessToken))
+    return { data: null, error: BAD_SHAPE_MSG }
+  return res
+}
 
 // ── Token cookie (middleware page-gate reads susu_token cookie) ──
 export function setTokenCookie(v: string) {
@@ -51,7 +79,7 @@ export const GHANA_CC = '+233'
 export function useLogout() {
   const qc = useQueryClient()
   return () => {
-    token.clear(); clearTokenCookie()
+    clearSession(); clearTokenCookie()
     useStore.getState().reset()
     qc.clear()
     if (typeof window !== 'undefined') window.location.href = '/auth'
@@ -74,16 +102,21 @@ export function useForgotPassword() {
 // ── Auth ──────────────────────────────────────────────────
 export function useSendOtp() {
   return useMutation({
-    mutationFn: ({ phone, cc }: { phone: string; cc: string }) => authApi.sendOtp(phone, cc),
+    mutationFn: async ({ phone, cc }: { phone: string; cc: string }) => {
+      const res = await authApi.sendOtp(phone, cc)
+      if (!res.error && !(res.data as any)?.sent) return { data: null, error: BAD_SHAPE_MSG }
+      return res
+    },
   })
 }
 
 export function useVerifyOtp() {
   const { setUser } = useStore(); const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ phone, cc, code }: { phone: string; cc: string; code: string }) => authApi.verifyOtp(phone, cc, code),
+    mutationFn: async ({ phone, cc, code }: { phone: string; cc: string; code: string }) =>
+      guardAuth(await authApi.verifyOtp(phone, cc, code), true),
     onSuccess: (res) => {
-      if (res.data?.accessToken) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (!res.error && res.data?.accessToken) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -91,9 +124,10 @@ export function useVerifyOtp() {
 export function useLogin() {
   const { setUser } = useStore(); const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ email, password }: { email: string; password: string }) => authApi.login(email, password),
+    mutationFn: async ({ email, password }: { email: string; password: string }) =>
+      guardAuth(await authApi.login(email, password), true),
     onSuccess: (res) => {
-      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (!res.error && res.data?.accessToken) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -101,9 +135,10 @@ export function useLogin() {
 export function useSignup() {
   const { setUser } = useStore(); const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ email, password, name }: { email: string; password: string; name: string }) => authApi.signup(email, password, name),
+    mutationFn: async ({ email, password, name }: { email: string; password: string; name: string }) =>
+      guardAuth(await authApi.signup(email, password, name), true),
     onSuccess: (res) => {
-      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (!res.error && res.data?.accessToken) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -133,9 +168,11 @@ export function useGoogleLogin() {
 export function useLinkPhone() {
   const { setUser, addToast } = useStore(); const qc = useQueryClient()
   return useMutation({
-    mutationFn: ({ phone, cc, code }: { phone: string; cc: string; code: string }) => authApi.linkPhone(phone, cc, code),
+    mutationFn: async ({ phone, cc, code }: { phone: string; cc: string; code: string }) =>
+      guardAuth(await authApi.linkPhone(phone, cc, code), false),
     onSuccess: (res) => {
-      if (res.data) { const at=(res.data as any).accessToken; if (at) storeAuthToken(at); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }); addToast('Phone number linked!', 'success') }
+      if (res.error || !res.data?.user) return // caller shows res.error; no false-success toast
+      const at=(res.data as any).accessToken; if (at) storeAuthToken(at); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }); addToast('Phone number linked!', 'success')
     },
     onError: (e: any) => useStore.getState().addToast(e.message || 'Linking failed', 'error'),
   })
@@ -147,9 +184,8 @@ export function useProfile() {
   return useQuery({
     queryKey: QK.profile,
     queryFn: async () => {
-      const { data, error } = await usersApi.profile()
-      if (error) throw new Error(error)
-      setUser(data!); return data!
+      const data = expectObj(await usersApi.profile())
+      setUser(data); return data
     },
     staleTime: 5 * 60 * 1000,
     enabled: !!token.get(),
@@ -161,16 +197,20 @@ export function useProfile() {
 export function useUpdateProfile() {
   const qc = useQueryClient(); const { setUser, addToast } = useStore()
   return useMutation({
-    mutationFn: (d: { name?: string; avatarUrl?: string }) => usersApi.updateProfile(d),
-    onSuccess: (res) => { if (res.data) { setUser(res.data); qc.invalidateQueries({ queryKey: QK.profile }) } addToast('Profile updated', 'success') },
-    onError: () => useStore.getState().addToast('Update failed', 'error'),
+    mutationFn: async (d: { name?: string; avatarUrl?: string }) => expectObj(await usersApi.updateProfile(d)),
+    onSuccess: (data) => { setUser(data); qc.invalidateQueries({ queryKey: QK.profile }); addToast('Profile updated', 'success') },
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Update failed — nothing was saved', 'error'),
   })
 }
 
 export function useSubmitId() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: { file: File; docType: string; idNumber: string }) => usersApi.submitId(d.file, d.docType, d.idNumber),
+    mutationFn: async (d: { file: File; docType: string; idNumber: string }) => {
+      const data = unwrap(await usersApi.submitId(d.file, d.docType, d.idNumber), 'ID submission failed — please try again')
+      if ((data as any)?.status !== 'pending') throw new Error(BAD_SHAPE_MSG)
+      return data
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.profile }); addToast('ID submitted for review', 'success') },
     onError: (e: any) => useStore.getState().addToast(e.message || 'Submission failed', 'error'),
   })
@@ -179,9 +219,17 @@ export function useSubmitId() {
 export function useUploadAvatar() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (file: File) => usersApi.uploadAvatar(file),
-    onSuccess: (res) => { if (res.data?.url) { usersApi.updateProfile({ avatarUrl: res.data.url }); qc.invalidateQueries({ queryKey: QK.profile }) } addToast('Photo updated', 'success') },
-    onError: () => useStore.getState().addToast('Upload failed', 'error'),
+    mutationFn: async (file: File) => {
+      const data = unwrap(await usersApi.uploadAvatar(file), 'Photo upload failed')
+      if (!data?.url) throw new Error(BAD_SHAPE_MSG)
+      // Saving the URL to the profile must succeed too — await it and
+      // surface its error instead of toasting success regardless.
+      const saved = await usersApi.updateProfile({ avatarUrl: data.url })
+      if (saved.error) throw new Error(`Photo uploaded but not saved to your profile: ${saved.error}`)
+      return data
+    },
+    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.profile }); addToast('Photo updated', 'success') },
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Upload failed', 'error'),
   })
 }
 
@@ -216,9 +264,8 @@ export function useGroups() {
   return useQuery({
     queryKey: QK.groups,
     queryFn: async () => {
-      const { data, error } = await groupsApi.list()
-      if (error) throw new Error(error)
-      const gs=(data! as any[]).map(normalizeGroup); setGroups(gs); return gs
+      const data = expectArray(await groupsApi.list())
+      const gs=(data as any[]).filter(g => g && g.id).map(normalizeGroup); setGroups(gs); return gs
     },
     staleTime: 30000, refetchInterval: 60000, enabled: !!token.get(),
   })
@@ -229,9 +276,7 @@ export function useGroup(id: string) {
   return useQuery({
     queryKey: QK.group(id),
     queryFn: async () => {
-      const { data, error } = await groupsApi.get(id)
-      if (error) throw new Error(error)
-      const g=normalizeGroup(data!); updateGroup(g); return g
+      const g=normalizeGroup(expectObj(await groupsApi.get(id))); updateGroup(g); return g
     },
     staleTime: 15000, enabled: !!id && !!token.get(),
   })
@@ -240,8 +285,8 @@ export function useGroup(id: string) {
 export function useCreateGroup() {
   const qc = useQueryClient(); const { addGroup, addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => groupsApi.create(d),
-    onSuccess: (res) => { if (res.data) { addGroup(res.data); qc.invalidateQueries({ queryKey: QK.groups }) } addToast('Group created', 'success') },
+    mutationFn: async (d: unknown) => normalizeGroup(expectObj(await groupsApi.create(d))),
+    onSuccess: (g) => { addGroup(g); qc.invalidateQueries({ queryKey: QK.groups }); addToast('Group created', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Failed to create group', 'error'),
   })
 }
@@ -249,7 +294,7 @@ export function useCreateGroup() {
 export function useInviteMember(groupId: string) {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => groupsApi.invite(groupId, d),
+    mutationFn: async (d: unknown) => unwrap(await groupsApi.invite(groupId, d), 'Invite failed'),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); addToast('Member invited', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Invite failed', 'error'),
   })
@@ -258,7 +303,7 @@ export function useInviteMember(groupId: string) {
 export function useExitMember(groupId: string) {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => groupsApi.exit(groupId, d),
+    mutationFn: async (d: unknown) => unwrap(await groupsApi.exit(groupId, d), 'Exit failed'),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); qc.invalidateQueries({ queryKey: QK.groups }); addToast('Exit processed', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Exit failed', 'error'),
   })
@@ -267,16 +312,20 @@ export function useExitMember(groupId: string) {
 export function useMarkPaid(groupId: string) {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => groupsApi.markPaid(groupId, d),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); addToast('Marked as paid', 'success') },
-    onError: () => useStore.getState().addToast('Failed', 'error'),
+    mutationFn: async (d: unknown) => unwrap(await groupsApi.markPaid(groupId, d), 'Could not mark as paid'),
+    onSuccess: (data: any) => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); addToast('Marked as paid (manual record)', 'success'); if (data?.warning) useStore.getState().addToast(String(data.warning), 'info') },
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Failed to mark as paid', 'error'),
   })
 }
 
 export function useCompleteRound(groupId: string) {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (roundId: string) => groupsApi.completeRound(groupId, roundId),
+    mutationFn: async (arg: string | { roundId: string; confirmShortfall?: boolean }) =>
+      unwrap(await groupsApi.completeRound(groupId,
+        typeof arg === 'string' ? arg : arg.roundId,
+        typeof arg === 'string' ? undefined : { confirmShortfall: !!arg.confirmShortfall }),
+        'Could not complete the round'),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); qc.invalidateQueries({ queryKey: QK.groups }); addToast('Round completed', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Failed', 'error'),
   })
@@ -285,16 +334,21 @@ export function useCompleteRound(groupId: string) {
 export function usePromoteWaitlist(groupId: string) {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (memberId: string) => groupsApi.promoteWaitlist(groupId, memberId),
+    mutationFn: async (memberId: string) => unwrap(await groupsApi.promoteWaitlist(groupId, memberId), 'Promotion failed'),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.group(groupId) }); addToast('Member promoted', 'success') },
-    onError: () => useStore.getState().addToast('Failed', 'error'),
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Promotion failed', 'error'),
   })
 }
 
 export function useJoinByCode() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: async (d: { code: string; acceptedRulesVersion: number }) => { const res = await groupsApi.joinByCode(d.code, d.acceptedRulesVersion); if (res.error) throw new Error(res.error); return res },
+    mutationFn: async (d: { code: string; acceptedRulesVersion: number }) => {
+      const res = await groupsApi.joinByCode(d.code, d.acceptedRulesVersion)
+      const data: any = unwrap(res, 'Could not join this group')
+      if (!data?.joined) throw new Error(BAD_SHAPE_MSG)
+      return res
+    },
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.groups }); addToast('Joined group!', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Invalid invite code', 'error'),
   })
@@ -304,7 +358,12 @@ export function useJoinByCode() {
 export function useInitiatePayment() {
   const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => paymentsApi.initiate(d),
+    mutationFn: async (d: unknown) => {
+      const res = await paymentsApi.initiate(d)
+      if (!res.error && (!res.data?.reference || !res.data?.authorizationUrl))
+        return { data: null, error: BAD_SHAPE_MSG }
+      return res
+    },
     onError: (e: Error) => addToast(e.message || 'Payment failed', 'error'),
   })
 }
@@ -312,7 +371,13 @@ export function useInitiatePayment() {
 export function usePollPayment(reference: string, enabled: boolean) {
   return useQuery({
     queryKey: QK.payStatus(reference),
-    queryFn: async () => { const { data } = await paymentsApi.status(reference); return data! },
+    // Transient poll errors keep polling (the flow has an honest
+    // 90s "no confirmation yet" timeout); never claim success.
+    queryFn: async () => {
+      const { data, error } = await paymentsApi.status(reference)
+      if (error || !data?.status) return { status: 'pending' }
+      return data
+    },
     enabled: enabled && !!reference,
     refetchInterval: (q) => {
       const s = q.state.data?.status
@@ -338,7 +403,7 @@ export function useWithdrawEarly() {
 export function usePaymentMethods() {
   return useQuery({
     queryKey: QK.payMethods,
-    queryFn: async () => { const { data, error } = await paymentsApi.getMethods(); if (error) throw new Error(error); return data! },
+    queryFn: async () => expectArray(await paymentsApi.getMethods()),
     staleTime: 5 * 60 * 1000, enabled: !!token.get(),
   })
 }
@@ -346,24 +411,25 @@ export function usePaymentMethods() {
 export function useAddPaymentMethod() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: unknown) => paymentsApi.addMethod(d),
+    mutationFn: async (d: unknown) => expectObj(await paymentsApi.addMethod(d)),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.payMethods }); addToast('Payment method added', 'success') },
-    onError: () => useStore.getState().addToast('Failed to add', 'error'),
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Failed to add payment method', 'error'),
   })
 }
 
 export function useDeletePaymentMethod() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (id: string) => paymentsApi.deleteMethod(id),
-    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.payMethods }); addToast('Removed', 'success') },
+    mutationFn: async (id: string) => unwrap(await paymentsApi.deleteMethod(id), 'Could not remove payment method'),
+    onSuccess: () => { qc.invalidateQueries({ queryKey: QK.payMethods }); addToast('Payment method removed', 'success') },
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Could not remove payment method', 'error'),
   })
 }
 
 export function useTxHistory(groupId?: string) {
   return useQuery({
     queryKey: QK.txHistory(groupId),
-    queryFn: async () => { const { data, error } = await paymentsApi.history(groupId); if (error) throw new Error(error); return data! },
+    queryFn: async () => expectArray(await paymentsApi.history(groupId)),
     staleTime: 60000, enabled: !!token.get(),
   })
 }
@@ -373,7 +439,7 @@ export function useNotificationsQuery() {
   const { setNotifications } = useStore()
   return useQuery({
     queryKey: QK.notifications,
-    queryFn: async () => { const { data, error } = await usersApi.notifications(); if (error) throw new Error(error); setNotifications(data!); return data! },
+    queryFn: async () => { const data = expectArray(await usersApi.notifications()); setNotifications(data); return data },
     staleTime: 30000,
     refetchInterval: (q) => token.get() && !q.state.error ? 30000 : false,
     enabled: !!token.get(),
@@ -385,10 +451,13 @@ export function useMarkNotifRead() {
   const qc = useQueryClient(); const { markRead } = useStore()
   return useMutation({
     mutationFn: async (id: string | 'all') => {
+      const before = useStore.getState().notifications
       markRead(id)
-      if (id === 'all') return usersApi.markAllRead()
-      return usersApi.markRead(id)
+      const res = id === 'all' ? await usersApi.markAllRead() : await usersApi.markRead(id)
+      if (res.error) { useStore.getState().setNotifications(before); throw new Error(res.error) }
+      return res
     },
+    onError: (e: Error) => useStore.getState().addToast(e.message || 'Could not mark as read', 'error'),
     onSettled: () => qc.invalidateQueries({ queryKey: QK.notifications }),
   })
 }
@@ -396,7 +465,11 @@ export function useMarkNotifRead() {
 // ── AI ────────────────────────────────────────────────────
 export function useAiChat() {
   return useMutation({
-    mutationFn: ({ messages, context }: { messages: unknown[]; context?: unknown }) => aiApi.chat(messages, context),
+    mutationFn: async ({ messages, context }: { messages: unknown[]; context?: unknown }) => {
+      const res = await aiApi.chat(messages, context)
+      if (!res.error && !res.data?.reply) return { data: null, error: 'AI advisor unavailable right now. Please try again later.' }
+      return res
+    },
   })
 }
 
@@ -404,11 +477,7 @@ export function useAiChat() {
 export function usePendingVerifications() {
   return useQuery({
     queryKey: QK.pendingVerifications,
-    queryFn: async () => {
-      const { data, error } = await adminApi.listPending()
-      if (error) throw new Error(error)
-      return data!
-    },
+    queryFn: async () => expectArray(await adminApi.listPending()),
     staleTime: 60000,
   })
 }
@@ -417,9 +486,9 @@ export function useAdminOverview() {
   return useQuery({
     queryKey: QK.adminOverview,
     queryFn: async () => {
-      const { data, error } = await adminApi.overview()
-      if (error) throw new Error(error)
-      return data!
+      const data = unwrap(await adminApi.overview(), BAD_SHAPE_MSG)
+      if (!isObj(data)) throw new Error(BAD_SHAPE_MSG)
+      return data
     },
     refetchInterval: 30000,
   })
@@ -428,7 +497,11 @@ export function useAdminOverview() {
 export function useAdminVerifyUser() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: { userId: string; status: 'verified' | 'rejected'; note?: string }) => adminApi.verifyUser(d),
+    mutationFn: async (d: { userId: string; status: 'verified' | 'rejected'; note?: string }) => {
+      const data: any = unwrap(await adminApi.verifyUser(d), 'Verification update failed')
+      if (!data?.success) throw new Error(BAD_SHAPE_MSG)
+      return data
+    },
     onSuccess: () => {
       qc.invalidateQueries({ queryKey: QK.pendingVerifications })
       addToast('Status updated', 'success')
@@ -499,11 +572,8 @@ export function useNotifRealtime(userId: string) {
 
 // ── Presence / Activity Heartbeat ─────────────────────────
 export function usePresence() {
-  useEffect(() => {
-    if (!token.get()) return
-    const update = () => usersApi.updateProfile({ last_seen_at: new Date().toISOString() })
-    update() // initial
-    const iv = setInterval(update, 5 * 60 * 1000) // 5 min pulse
-    return () => clearInterval(iv)
-  }, [])
+  // NOTE: no heartbeat is sent. The profile endpoint only accepts
+  // name/avatarUrl, so a last_seen_at PATCH is rejected (400) — the
+  // old version failed silently every 5 minutes. Re-enable once the
+  // server whitelists last_seen_at.
 }

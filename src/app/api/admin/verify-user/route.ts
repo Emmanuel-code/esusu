@@ -17,9 +17,15 @@ export async function POST(req: NextRequest) {
   const { userId, status, note } = p.data
   const supa = auth.supabase
 
-  const { data: target } = await supa.from('users').select('id,verification_status,id_number_hash')
+  if (userId === auth.userId) return apiErr('Admins cannot verify themselves', 403)
+  const { data: target } = await supa.from('users')
+    .select('id,verification_status,id_number_hash,id_document_url,id_document_type')
     .eq('id', userId).maybeSingle()
   if (!target) return apiErr('User not found', 404)
+  if (target.verification_status !== 'pending')
+    return apiErr(`User is not pending verification (status: ${target.verification_status})`, 409)
+  if (!target.id_document_url)
+    return apiErr('User has not submitted an ID document; nothing to verify', 400)
 
   if (status === 'verified') {
     if (!target.id_number_hash)
@@ -33,10 +39,11 @@ export async function POST(req: NextRequest) {
       return apiErr('This ID is already verified on another account. Second account cannot collect.', 409)
     }
   }
-  const { error: updateError } = await supa.from('users').update({
+  const { data: claimed, error: updateError } = await supa.from('users').update({
     verification_status: status, updated_at: new Date().toISOString(),
-  }).eq('id', userId)
+  }).eq('id', userId).eq('verification_status', 'pending').select('id').maybeSingle()
   if (updateError) return apiErr('Failed to update user status', 500)
+  if (!claimed) return apiErr('Verification status changed by another request', 409)
 
   await supa.from('notifications').insert({
     user_id: userId, type: 'system',

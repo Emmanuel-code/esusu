@@ -2,7 +2,8 @@
 // src/components/ui/index.tsx — all UI atoms
 import { forwardRef, useEffect, Component, type ReactNode, type CSSProperties } from 'react'
 import { useStore, useToasts } from '@/store'
-import { useMarkNotifRead } from '@/hooks'
+import { useMarkNotifRead, useNotificationsQuery } from '@/hooks'
+import type { Transaction } from '@/types'
 
 const C = {
   bg:'#07090f',sf:'#0c0f1c',card:'#111827',border:'#1e2a3a',borderHi:'#2a3a52',
@@ -38,12 +39,12 @@ export function Bar({ val, max, color=C.teal, h=5 }:{ val:number;max:number;colo
 
 // ── Tag ───────────────────────────────────────────────────
 export function Tag({ children, c=C.muted, sm }:{ children:ReactNode;c?:string;sm?:boolean }) {
-  return <span style={{padding:sm?'1px 6px':'3px 10px',borderRadius:20,fontSize:sm?9.5:11,fontWeight:700,background:`${c}1e`,color:c,border:`1px solid ${c}30`,textTransform:'uppercase',letterSpacing:'.06em',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center'}}>{children}</span>
+  return <span style={{padding:sm?'2px 8px':'4px 11px',borderRadius:20,fontSize:sm?11:12.5,fontWeight:700,background:`${c}1e`,color:c,border:`1px solid ${c}30`,textTransform:'uppercase',letterSpacing:'.06em',whiteSpace:'nowrap',flexShrink:0,display:'inline-flex',alignItems:'center'}}>{children}</span>
 }
 
 // ── Lbl ───────────────────────────────────────────────────
 export function Lbl({ children, req, htmlFor }:{ children:ReactNode;req?:boolean;htmlFor?:string }) {
-  const style={fontSize:11,color:C.sub,textTransform:'uppercase' as const,letterSpacing:'.08em',marginBottom:5,fontWeight:700,display:'block'}
+  const style={fontSize:12.5,color:C.sub,textTransform:'uppercase' as const,letterSpacing:'.08em',marginBottom:5,fontWeight:700,display:'block'}
   const inner=<>{children}{req&&<span style={{color:C.red,marginLeft:3}} aria-hidden="true">*</span>}</>
   return htmlFor ? <label htmlFor={htmlFor} style={style}>{inner}</label> : <div style={style}>{inner}</div>
 }
@@ -51,10 +52,10 @@ export function Lbl({ children, req, htmlFor }:{ children:ReactNode;req?:boolean
 // ── Inp ───────────────────────────────────────────────────
 export const Inp = forwardRef<HTMLInputElement,{value:string;onChange(v:string):void;placeholder?:string;type?:string;prefix?:ReactNode;suffix?:ReactNode;disabled?:boolean;style?:CSSProperties;autoFocus?:boolean;onKeyDown?:React.KeyboardEventHandler<HTMLInputElement>;ariaLabel?:string;autoComplete?:string;id?:string;inputMode?:React.HTMLAttributes<HTMLInputElement>['inputMode']}>(
   ({ value,onChange,placeholder,type='text',prefix,suffix,disabled,style:sx={},autoFocus,onKeyDown,ariaLabel,autoComplete,id,inputMode },ref) => (
-    <div style={{display:'flex',alignItems:'center',background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,overflow:'hidden',...sx}}>
+    <div style={{display:'flex',alignItems:'center',minHeight:48,background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,overflow:'hidden',...sx}}>
       {prefix&&<span style={{padding:'0 11px',fontSize:13,color:C.sub,borderRight:`1px solid ${C.border}`,lineHeight:'41px',whiteSpace:'nowrap'}}>{prefix}</span>}
       <input ref={ref} id={id} aria-label={ariaLabel} autoComplete={autoComplete} inputMode={inputMode} type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} onKeyDown={onKeyDown}
-        style={{flex:1,background:'transparent',border:'none',padding:'10px 12px',color:C.text,fontSize:16,outline:'none',width:'100%',minWidth:0}}/>
+        style={{flex:1,background:'transparent',border:'none',padding:'12px',color:C.text,fontSize:16,outline:'none',width:'100%',minWidth:0,minHeight:48}}/>
       {suffix&&<span style={{padding:'0 11px',fontSize:12,color:C.sub,borderLeft:`1px solid ${C.border}`,lineHeight:'41px',whiteSpace:'nowrap'}}>{suffix}</span>}
     </div>
   )
@@ -63,7 +64,7 @@ Inp.displayName='Inp'
 
 // ── Sel ───────────────────────────────────────────────────
 export function Sel({ value,onChange,options,style:sx={},ariaLabel,id }:{ value:string;onChange(v:string):void;options:{v:string;l:string}[];style?:CSSProperties;ariaLabel?:string;id?:string }) {
-  return <select id={id} aria-label={ariaLabel} value={value} onChange={e=>onChange(e.target.value)} style={{width:'100%',background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,padding:'10px 12px',color:C.text,fontSize:16,outline:'none',...sx}}>
+  return <select id={id} aria-label={ariaLabel} value={value} onChange={e=>onChange(e.target.value)} style={{width:'100%',minHeight:48,background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,padding:'12px',color:C.text,fontSize:16,outline:'none',...sx}}>
     {options.map(o=><option key={o.v} value={o.v}>{o.l}</option>)}
   </select>
 }
@@ -81,16 +82,16 @@ const VS:Record<string,any> = {
 export function Btn({ children,onClick,v='primary',sm,full,disabled,loading,icon,style:sx={},type='button',ariaLabel }:{ children?:ReactNode;onClick?():void;v?:keyof typeof VS;sm?:boolean;full?:boolean;disabled?:boolean;loading?:boolean;icon?:ReactNode;style?:CSSProperties;type?:'button'|'submit';ariaLabel?:string }) {
   const s=VS[v]??VS.primary
   return <button type={type} aria-label={ariaLabel} aria-busy={loading||undefined} onClick={disabled||loading?undefined:onClick} disabled={disabled||loading}
-    style={{...s,boxShadow:s.shadow??'none',display:'flex',alignItems:'center',justifyContent:'center',gap:5,borderRadius:10,padding:sm?'6px 13px':'11px 20px',fontSize:sm?12:14,fontWeight:800,cursor:disabled||loading?'not-allowed':'pointer',width:full?'100%':undefined,opacity:disabled?.4:1,fontFamily:"'Plus Jakarta Sans',sans-serif",transition:'transform .12s',letterSpacing:'.01em',...sx}}
+    style={{...s,boxShadow:s.shadow??'none',display:'flex',alignItems:'center',justifyContent:'center',gap:5,borderRadius:10,minHeight:48,padding:sm?'10px 16px':'12px 20px',fontSize:sm?14:15,fontWeight:800,cursor:disabled||loading?'not-allowed':'pointer',width:full?'100%':undefined,opacity:disabled?.4:1,fontFamily:"'Plus Jakarta Sans',sans-serif",transition:'transform .12s',letterSpacing:'.01em',...sx}}
     onMouseEnter={e=>{if(!disabled&&!loading)(e.currentTarget as HTMLElement).style.transform='translateY(-1px) scale(1.01)'}}
     onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.transform='none'}}>
-    {loading?<span style={{display:'flex',gap:3}}>{[0,1,2].map(i=><span key={i} style={{width:5,height:5,borderRadius:'50%',background:'currentColor',animation:`pulse .8s ${i*.2}s infinite`}}/>)}</span>:<>{icon&&<span style={{fontSize:sm?12:15}}>{icon}</span>}{children}</>}
+    {loading?<span style={{display:'flex',gap:3}}>{[0,1,2].map(i=><span key={i} style={{width:5,height:5,borderRadius:'50%',background:'currentColor',animation:`pulse .8s ${i*.2}s infinite`}}/>)}</span>:<>{icon&&<span style={{fontSize:sm?14:16}}>{icon}</span>}{children}</>}
   </button>
 }
 
 // ── Divr ──────────────────────────────────────────────────
 export function Divr({ label }:{ label?:string }) {
-  return <div style={{display:'flex',alignItems:'center',gap:10,margin:'14px 0'}}><div style={{flex:1,height:1,background:C.border}}/>{label&&<span style={{fontSize:10.5,color:C.muted,textTransform:'uppercase',letterSpacing:'.08em'}}>{label}</span>}<div style={{flex:1,height:1,background:C.border}}/></div>
+  return <div style={{display:'flex',alignItems:'center',gap:10,margin:'14px 0'}}><div style={{flex:1,height:1,background:C.border}}/>{label&&<span style={{fontSize:12,color:C.muted,textTransform:'uppercase',letterSpacing:'.08em'}}>{label}</span>}<div style={{flex:1,height:1,background:C.border}}/></div>
 }
 
 // ── Spin ──────────────────────────────────────────────────
@@ -114,8 +115,8 @@ export function Modal({ title,sub,onClose,children,width=480 }:{ title?:string;s
   return <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.88)',zIndex:600,display:'flex',alignItems:'center',justifyContent:'center',padding:16,backdropFilter:'blur(5px)',animation:'fadeIn .15s ease'}} onClick={onClose}>
     <div role="dialog" aria-modal="true" aria-label={title} style={{background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:20,maxWidth:width,width:'100%',maxHeight:'90vh',overflowY:'auto',boxShadow:'0 40px 100px rgba(0,0,0,.85)',animation:'fadeUp .22s ease'}} onClick={e=>e.stopPropagation()}>
       {(title||sub)&&<div style={{padding:'22px 24px 0'}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:20}}>
-        <div>{title&&<div style={{fontSize:18,fontWeight:900,color:C.text,fontFamily:FD,letterSpacing:'-.02em'}}>{title}</div>}{sub&&<div style={{fontSize:12,color:C.sub,marginTop:3}}>{sub}</div>}</div>
-        <button onClick={onClose} aria-label="Close dialog" style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:26,lineHeight:1,padding:'0 0 0 14px',marginTop:-4}}>×</button>
+        <div>{title&&<div style={{fontSize:18,fontWeight:900,color:C.text,fontFamily:FD,letterSpacing:'-.02em'}}>{title}</div>}{sub&&<div style={{fontSize:13.5,color:C.sub,marginTop:3,lineHeight:1.5}}>{sub}</div>}</div>
+        <button onClick={onClose} aria-label="Close dialog" style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:26,lineHeight:1,width:48,height:48,flexShrink:0,marginTop:-8,marginRight:-12}}>×</button>
       </div></div>}
       <div style={{padding:title?'0 24px 24px':'24px'}}>{children}</div>
     </div>
@@ -128,7 +129,7 @@ export class ErrorBoundary extends Component<{children:ReactNode;fallback?:React
   static getDerivedStateFromError(e:Error){return{hasError:true,error:e}}
   componentDidCatch(e:Error,info:unknown){console.error('[ErrorBoundary]',e,info)}
   render(){
-    if(this.state.hasError) return this.props.fallback||<div style={{padding:40,textAlign:'center'}}><div style={{fontSize:32,marginBottom:12}}>⚠️</div><div style={{fontSize:14,color:C.red,marginBottom:8}}>Something went wrong</div><div style={{fontSize:12,color:C.sub,marginBottom:16}}>{this.state.error?.message}</div><button onClick={()=>this.setState({hasError:false})} style={{fontSize:13,color:C.teal,background:'none',border:'none',cursor:'pointer'}}>Try again</button></div>
+    if(this.state.hasError) return this.props.fallback||<div style={{padding:40,textAlign:'center'}}><div style={{fontSize:32,marginBottom:12}}>⚠️</div><div style={{fontSize:16,color:C.red,marginBottom:8}}>Something went wrong</div><div style={{fontSize:14,color:C.sub,marginBottom:16,lineHeight:1.6}}>{this.state.error?.message}</div><button onClick={()=>this.setState({hasError:false})} style={{fontSize:14,fontWeight:800,color:C.teal,background:'none',border:`1.5px solid ${C.teal}50`,borderRadius:10,minHeight:48,padding:'10px 20px',cursor:'pointer',fontFamily:'inherit'}}>Try again</button></div>
     return this.props.children
   }
 }
@@ -138,7 +139,7 @@ export function ToastContainer() {
   const toasts=useToasts(); const {removeToast}=useStore()
   return <>{toasts.map((t,idx)=>{
     const col=t.type==='success'?C.green:t.type==='error'?C.red:C.teal
-    return <div key={t.id} role="status" onClick={()=>removeToast(t.id)} style={{position:'fixed',bottom:`${72+idx*58}px`,left:'50%',transform:'translateX(-50%)',zIndex:9999,background:C.card,border:`1.5px solid ${col}44`,borderRadius:14,padding:'11px 18px',display:'flex',alignItems:'center',gap:9,boxShadow:'0 10px 36px rgba(0,0,0,.6)',animation:'slideUp .22s ease',fontWeight:700,fontSize:13.5,color:C.text,maxWidth:320,width:'calc(100% - 40px)',cursor:'pointer',fontFamily:"'Plus Jakarta Sans',sans-serif"}}>
+    return <div key={t.id} role="status" onClick={()=>removeToast(t.id)} style={{position:'fixed',bottom:`${72+idx*58}px`,left:'50%',transform:'translateX(-50%)',zIndex:9999,background:C.card,border:`1.5px solid ${col}44`,borderRadius:14,padding:'11px 18px',display:'flex',alignItems:'center',gap:9,boxShadow:'0 10px 36px rgba(0,0,0,.6)',animation:'slideUp .22s ease',fontWeight:700,fontSize:14,lineHeight:1.5,color:C.text,maxWidth:320,width:'calc(100% - 40px)',cursor:'pointer',fontFamily:"'Plus Jakarta Sans',sans-serif"}}>
       <span style={{fontSize:16,color:col,flexShrink:0}}>{t.type==='success'?'✓':t.type==='error'?'✗':'ℹ'}</span>{t.msg}
     </div>
   })}</>
@@ -147,27 +148,65 @@ export function ToastContainer() {
 // ── NotificationPanel ─────────────────────────────────────
 export function NotificationPanel({ onClose }:{ onClose():void }) {
   const notifications=useStore(s=>s.notifications); const {mutate:markRead}=useMarkNotifRead()
+  const { isLoading, isError, error, refetch, isFetching } = useNotificationsQuery()
   const ICON:Record<string,string>={reminder:'🔔',payout:'💰',ai:'🤖',system:'ℹ',forfeit:'⚠',payment:'✓'}
-  return <div style={{position:'absolute',right:0,top:42,width:320,background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:16,boxShadow:'0 22px 55px rgba(0,0,0,.75)',zIndex:300,overflow:'hidden',animation:'fadeUp .18s ease'}}>
-    <div style={{padding:'12px 16px',borderBottom:`1px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-      <span style={{fontSize:13.5,fontWeight:800,color:C.text}}>Notifications</span>
-      {notifications.some(n=>!n.read)&&<button type="button" onClick={()=>{markRead('all');onClose()}} style={{background:'none',border:'none',fontSize:11.5,color:C.teal,cursor:'pointer',fontWeight:700,fontFamily:'inherit'}}>Mark all read</button>}
+  return <div style={{position:'absolute',right:0,top:52,width:'min(340px,calc(100vw - 24px))',background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:16,boxShadow:'0 22px 55px rgba(0,0,0,.75)',zIndex:300,overflow:'hidden',animation:'fadeUp .18s ease'}}>
+    <div style={{padding:'8px 16px',borderBottom:`1px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center',minHeight:48}}>
+      <span style={{fontSize:15,fontWeight:800,color:C.text}}>Notifications</span>
+      {notifications.some(n=>!n.read)&&<button type="button" onClick={()=>{markRead('all');onClose()}} style={{background:'none',border:'none',fontSize:13.5,color:C.teal,cursor:'pointer',fontWeight:800,fontFamily:'inherit',minHeight:48,padding:'10px 4px'}}>Mark all read</button>}
     </div>
-    <div style={{maxHeight:360,overflowY:'auto'}}>
-      {notifications.length===0&&<div style={{padding:'28px 16px',textAlign:'center',fontSize:13,color:C.muted}}>No notifications yet</div>}
-      {notifications.map(n=><button type="button" key={n.id} onClick={()=>{markRead(n.id);onClose()}} style={{display:'block',width:'100%',textAlign:'left',fontFamily:'inherit',padding:'12px 16px',border:'none',borderBottom:`1px solid ${C.border}`,background:n.read?'transparent':`${C.teal}04`,cursor:'pointer'}} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.background='#161e2e'} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.background=n.read?'transparent':`${C.teal}04`}>
+    <div style={{maxHeight:380,overflowY:'auto'}}>
+      {isError&&notifications.length===0&&<div style={{padding:'24px 16px',textAlign:'center'}}>
+        <div style={{fontSize:14,color:C.red,fontWeight:800,marginBottom:6}}>Could not load notifications</div>
+        <div style={{fontSize:13.5,color:C.sub,lineHeight:1.6,marginBottom:14}}>{error instanceof Error?error.message:'Check your connection and try again.'}</div>
+        <Btn sm v="outline" loading={isFetching} onClick={()=>refetch()}>Try again</Btn>
+      </div>}
+      {isError&&notifications.length>0&&<div style={{padding:'10px 16px',fontSize:13,color:C.orange,borderBottom:`1px solid ${C.border}`,lineHeight:1.5}}>Showing your last loaded notifications — refreshing failed. <button type="button" onClick={()=>refetch()} style={{background:'none',border:'none',color:C.teal,fontWeight:800,cursor:'pointer',fontFamily:'inherit',fontSize:13,padding:'6px 2px'}}>Retry</button></div>}
+      {!isError&&isLoading&&notifications.length===0&&<div style={{padding:'28px 16px',textAlign:'center',fontSize:14,color:C.muted}}>Loading notifications…</div>}
+      {!isError&&!isLoading&&notifications.length===0&&<div style={{padding:'28px 16px',textAlign:'center',fontSize:14,color:C.muted}}>No notifications yet</div>}
+      {notifications.map(n=><button type="button" key={n.id} onClick={()=>{markRead(n.id);onClose()}} style={{display:'block',width:'100%',minHeight:48,textAlign:'left',fontFamily:'inherit',padding:'12px 16px',border:'none',borderBottom:`1px solid ${C.border}`,background:n.read?'transparent':`${C.teal}04`,cursor:'pointer'}} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.background='#161e2e'} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.background=n.read?'transparent':`${C.teal}04`}>
         <div style={{display:'flex',gap:9,alignItems:'flex-start'}}>
-          <span style={{fontSize:15,lineHeight:1.4,flexShrink:0}}>{ICON[n.type]??'•'}</span>
+          <span style={{fontSize:16,lineHeight:1.4,flexShrink:0}}>{ICON[n.type]??'•'}</span>
           <div style={{flex:1,minWidth:0}}>
-            <div style={{fontSize:13,fontWeight:700,color:n.read?C.sub:C.text,marginBottom:2}}>{n.title}</div>
-            <div style={{fontSize:12,color:C.muted,lineHeight:1.5,overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'nowrap'}}>{n.body}</div>
-            <div style={{fontSize:10.5,color:C.muted,marginTop:3}}>{new Date(n.createdAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</div>
+            <div style={{fontSize:14,fontWeight:700,color:n.read?C.sub:C.text,marginBottom:2,lineHeight:1.45}}>{n.title}</div>
+            <div style={{fontSize:13.5,color:C.muted,lineHeight:1.55}}>{n.body}</div>
+            <div style={{fontSize:12,color:C.muted,marginTop:3}}>{new Date(n.createdAt).toLocaleString('en-GB',{day:'2-digit',month:'short',hour:'2-digit',minute:'2-digit'})}</div>
           </div>
-          {!n.read&&<div style={{width:7,height:7,borderRadius:'50%',background:C.teal,flexShrink:0,marginTop:4}}/>}
+          {!n.read&&<div style={{width:8,height:8,borderRadius:'50%',background:C.teal,flexShrink:0,marginTop:5}}/>}
         </div>
       </button>)}
     </div>
   </div>
+}
+
+// ── Honest error state (never a false "nothing here") ─────
+export function ErrorState({ title='Could not load this', message, onRetry, retrying }:{ title?:string;message?:string;onRetry?:()=>void;retrying?:boolean }) {
+  return <div role="alert" style={{background:C.card,border:`1px solid ${C.red}44`,borderRadius:14,padding:'24px 20px',textAlign:'center',marginBottom:14}}>
+    <div style={{fontSize:30,marginBottom:8}} aria-hidden="true">⚠️</div>
+    <div style={{fontSize:16,fontWeight:900,color:C.text,marginBottom:6}}>{title}</div>
+    <div style={{fontSize:14,color:C.sub,lineHeight:1.65,marginBottom:onRetry?16:0}}>{message||'Check your connection and try again. What you had before has not been deleted.'}</div>
+    {onRetry&&<Btn v="outline" loading={retrying} onClick={onRetry}>Try again</Btn>}
+  </div>
+}
+
+// ── Receipts ──────────────────────────────────────────────
+export const fmtGHS2 = (n:number) => `GH₵${Number(n||0).toFixed(2)}`
+const TX_LABEL:Record<string,string>={contribution:'Contribution',collateral:'Security money (collateral)',upfront:'Upfront payment',late_fee:'Late fee',debt_repayment:'Debt repayment',premium:'Premium',payout:'Payout to you',withdrawal:'Early withdrawal',refund:'Refund',guarantor_charge:'Guarantor charge',collateral_seize:'Security money used for debt',ledger_correction:'Correction'}
+export function receiptAmounts(t:Transaction){ const m=(t.metadata??{}) as Record<string,unknown>; const base=Number(m.baseAmount??t.amount??0); const fee=Number(m.paymentFee??0); const total=Number(m.chargeTotal??(base+fee)); return {base,fee,total} }
+export function ReceiptList({ txs, highlightRef, limit=20 }:{ txs:Transaction[];highlightRef?:string|null;limit?:number }) {
+  if (!txs.length) return <div style={{fontSize:14,color:C.muted,padding:'16px 0',lineHeight:1.6}}>No payments recorded yet. When you pay or receive money through eSusu, the receipt will show here with its reference.</div>
+  return <div>{txs.slice(0,limit).map(t=>{ const {base,fee,total}=receiptAmounts(t); const when=t.confirmedAt??t.initiatedAt; const hl=highlightRef&&t.providerReference===highlightRef
+    return <div key={t.id} style={{background:hl?`${C.teal}10`:C.sf,border:`1px solid ${hl?C.teal:C.border}`,borderRadius:12,padding:'13px 15px',marginBottom:9}}>
+      <div style={{display:'flex',justifyContent:'space-between',gap:10,flexWrap:'wrap',alignItems:'baseline'}}>
+        <span style={{fontSize:14.5,fontWeight:800,color:C.text}}>{TX_LABEL[t.type]??t.type}</span>
+        <span style={{fontSize:12.5,fontWeight:800,color:t.status==='success'?C.green:t.status==='failed'?C.red:C.gold,textTransform:'uppercase',letterSpacing:'.05em'}}>{t.status}</span>
+      </div>
+      <div style={{fontSize:13.5,color:C.sub,lineHeight:1.7,marginTop:4}}>
+        <div>{when?new Date(when).toLocaleString('en-GB',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'}):'Date not recorded'}</div>
+        <div>Amount {fmtGHS2(base)}{fee>0?` · Paystack fee ${fmtGHS2(fee)}`:''} · <strong style={{color:C.text}}>Total {fmtGHS2(total)}</strong></div>
+        {t.providerReference&&<div style={{fontFamily:"'JetBrains Mono',monospace",fontSize:12.5,wordBreak:'break-all'}}>Ref: {t.providerReference}</div>}
+      </div>
+    </div>})}</div>
 }
 // ── Aliases & Extras ──────────────────────────────────────
 export const Spinner = Spin

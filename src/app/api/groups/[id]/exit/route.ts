@@ -32,7 +32,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     .eq('user_id', member.user_id).eq('group_id', params.id)
     .in('type', ['withdrawal', 'payout'])
     .in('status', ['pending', 'processing', 'success']).limit(1)
-  const hasCollected = member.has_collected === true || (drawTxs?.length ?? 0) > 0
+  let hasCollected = member.has_collected === true || (drawTxs?.length ?? 0) > 0
   if (hasCollected && !member.has_collected)
     await supa.from('group_members').update({ has_collected: true }).eq('id', memberId)
   // A live guarantor cannot exit and take their collateral with them.
@@ -41,8 +41,8 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if ((liveGuarantee?.length ?? 0) > 0 && g.cycle_status === 'active')
     return apiErr('You are guaranteeing a member in this group. You cannot exit until that guarantee is released (cycle end or support review).', 409)
 
-  let debt = 0
-  if (hasCollected && g.cycle_status === 'active') {
+  const computeDebt = async (collected: boolean, countAdjust = 0): Promise<number> => {
+    if (!collected || g.cycle_status !== 'active') return 0
     const { count: activeCount } = await supa.from('group_members')
       .select('id', { count: 'exact', head: true })
       .eq('group_id', params.id).eq('status', 'active').eq('waitlist', false)
@@ -57,17 +57,40 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
         lateFee = Number(contrib.late_fee_applied ?? 0)
       }
     }
-    debt = exitDebt({ hasCollected, memberCount: activeCount ?? 0,
+    // lateFee here is late_fee_applied = OUTSTANDING fee only
+    // (payments reduce it), never the originally applied amount.
+    return exitDebt({ hasCollected: collected, memberCount: (activeCount ?? 0) + countAdjust,
       currentRound: g.current_round, amount: Number(g.amount),
       currentRoundUnpaid: currentUnpaid, lateFee })
   }
+  let debt = await computeDebt(hasCollected)
 
-  const { error } = await supa.from('group_members').update({
+  // CAS on the exact prior status: a concurrent exit/withdrawal
+  // race has exactly one winner; the loser gets a clean 409.
+  const { data: exitedRow, error } = await supa.from('group_members').update({
     status: hasCollected ? 'forfeit' : 'exited',
     exited_at: new Date().toISOString(),
     exit_reason: reason ?? null,
-  }).eq('id', memberId).eq('group_id', params.id)
+  }).eq('id', memberId).eq('group_id', params.id).eq('status', member.status)
+    .select('id').maybeSingle()
   if (error) return apiErr('Failed to exit member', 500)
+  if (!exitedRow) return apiErr('Member status changed by another request (already exited?). Refresh and try again.', 409)
+
+  // Recheck draws AFTER the CAS: a withdrawal/payout that landed
+  // while exit was in flight turns this into a collected exit with
+  // debt, and blocks any collateral refund until it settles.
+  const { data: drawTxsAfter } = await supa.from('transactions').select('id,status')
+    .eq('user_id', member.user_id).eq('group_id', params.id)
+    .in('type', ['withdrawal', 'payout'])
+    .in('status', ['pending', 'processing', 'success'])
+  const collectedAfter = hasCollected || (drawTxsAfter?.length ?? 0) > 0
+  if (collectedAfter && !hasCollected) {
+    hasCollected = true
+    debt = await computeDebt(true, member.status === 'active' ? 1 : 0)
+    await supa.from('group_members').update({ status: 'forfeit', has_collected: true })
+      .eq('id', memberId)
+  }
+  const drawPending = (drawTxsAfter ?? []).some((t: any) => ['pending', 'processing'].includes(t.status))
 
   // Fail-safe: seize collateral against exit debt, charge guarantor,
   // record the rest. Idempotent per member exit.
@@ -97,7 +120,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   // Refund any collateral remainder (clean exit or after seizure).
   const { data: freshMember } = await supa.from('group_members').select('*').eq('id', memberId).maybeSingle()
   let refund: { status: string; amount: number; detail: string } = { status: 'none', amount: 0, detail: '' }
-  if (freshMember && Number(freshMember.collateral_balance ?? 0) > 0) {
+  if (freshMember && Number(freshMember.collateral_balance ?? 0) > 0 && drawPending) {
+    refund = { status: 'pending', amount: Number(freshMember.collateral_balance),
+      detail: 'A withdrawal/payout for this member is still settling; collateral refund held until it confirms' }
+    await notify(supa, member.user_id, 'system', 'Collateral refund pending',
+      `Your ${ghs(refund.amount)} collateral remainder from "${g.name}" is held while a withdrawal/payout settles. It has not been paid yet.`)
+  } else if (freshMember && Number(freshMember.collateral_balance ?? 0) > 0) {
     refund = await refundCollateral(supa, { group: g, member: freshMember, reason: 'exit' })
     if (refund.status === 'pending') {
       await notify(supa, member.user_id, 'system', 'Collateral refund pending',

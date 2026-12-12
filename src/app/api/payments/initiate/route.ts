@@ -154,12 +154,10 @@ export async function POST(req: NextRequest) {
         serverMeta.obligationCap = remaining
         if (amount > remaining) return apiErr(`Only GHS ${remaining.toFixed(2)} remains due`, 400)
       } else {
-        const applied = round2(Number(contrib.late_fee_applied ?? 0))
-        if (applied <= 0) return apiErr('No late fee outstanding', 400)
-        const { data: paidFees } = await supa.from('transactions').select('amount')
-          .eq('contribution_id', contrib.id).eq('type', 'late_fee').eq('status', 'success')
-        const alreadyPaid = round2((paidFees ?? []).reduce((s, t) => s + Number(t.amount), 0))
-        const outstanding = round2(applied - alreadyPaid)
+        // late_fee_applied IS the outstanding fee: the webhook
+        // reduces it as fees are paid, so do not subtract paid
+        // fees again here.
+        const outstanding = round2(Number(contrib.late_fee_applied ?? 0))
         if (outstanding <= 0) return apiErr('Late fee already paid', 400)
         amount = clientAmount ?? outstanding
         serverMeta.obligationCap = outstanding
@@ -207,6 +205,33 @@ export async function POST(req: NextRequest) {
     metadata: serverMeta, expires_at: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
   }).select().single()
   if (txErr || !tx) return apiErr('Failed to create transaction', 500)
+
+  // Post-insert reservation recheck: two concurrent initiates can
+  // both pass the pre-check; ordered by creation, any reservation
+  // that pushes the live pending total over the obligation cap
+  // fails itself before a charge is created.
+  if (type !== 'premium') {
+    let q = supa.from('transactions').select('id,amount,expires_at,initiated_at')
+      .eq('user_id', auth.userId).eq('type', type).eq('status', 'pending')
+      .order('initiated_at', { ascending: true }).order('id', { ascending: true })
+    if (txContributionId) q = q.eq('contribution_id', txContributionId)
+    else if (serverMeta.debtId) q = q.eq('metadata->>debtId', String(serverMeta.debtId))
+    else if (serverMeta.memberId) q = q.eq('metadata->>memberId', String(serverMeta.memberId))
+    const { data: pendings } = await q
+    const nowMs = Date.now()
+    let cumulative = 0
+    for (const t of pendings ?? []) {
+      if (t.expires_at && new Date(t.expires_at).getTime() <= nowMs) continue
+      cumulative = round2(cumulative + Number(t.amount))
+      if (t.id === tx.id) break
+    }
+    const cap = Number(serverMeta.obligationCap ?? amount)
+    if (cumulative > round2(cap) + 0.001) {
+      await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() })
+        .eq('id', tx.id).eq('status', 'pending')
+      return apiErr('A payment for this is already pending. Finish or wait for it to expire (2 hours) before paying again — do not pay twice.', 409)
+    }
+  }
 
   try {
     const rawPhone = pm?.type === 'momo' ? pm.number : newMethod?.type === 'momo' ? newMethod.number : undefined

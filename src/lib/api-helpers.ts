@@ -57,16 +57,29 @@ async function hmacKey(secret: string) {
 export async function signAppJwt(payload: Record<string, unknown>): Promise<string> {
   const secret = jwtSecret()
   if (!secret) throw new Error('JWT_SECRET missing or shorter than 32 characters')
+  // tv = users.token_version at issue time. Bumping token_version
+  // (e.g. phone re-link) revokes every previously issued app JWT.
+  // Callers don't pass tv, so look it up; any failure (column not
+  // migrated yet, profile race) falls back to 0, which requireAuth
+  // also treats as the pre-migration default — never block login.
+  let tv = typeof payload.tv === 'number' ? payload.tv : 0
+  if (typeof payload.tv !== 'number' && typeof payload.sub === 'string') {
+    try {
+      const { data } = await createServiceSupabase()
+        .from('users').select('token_version').eq('id', payload.sub).maybeSingle()
+      if (typeof data?.token_version === 'number') tv = data.token_version
+    } catch { /* keep 0 */ }
+  }
   const now = Math.floor(Date.now() / 1000)
   const header = b64urlEncode(new TextEncoder().encode(JSON.stringify({ alg: 'HS256', typ: 'JWT' })))
   const body = b64urlEncode(new TextEncoder().encode(JSON.stringify({
-    ...payload, aud: 'authenticated', role: 'authenticated', iat: now, exp: now + 60 * 60 * 24 * 7, // 7 days
+    ...payload, tv, aud: 'authenticated', role: 'authenticated', iat: now, exp: now + 60 * 60 * 24 * 7, // 7 days
   })))
   const sig = await crypto.subtle.sign('HMAC', await hmacKey(secret), new TextEncoder().encode(`${header}.${body}`))
   return `${header}.${body}.${b64urlEncode(new Uint8Array(sig))}`
 }
 
-export async function verifyAppJwt(token: string): Promise<{ sub: string } | null> {
+export async function verifyAppJwt(token: string): Promise<{ sub: string; tv: number } | null> {
   const secret = jwtSecret()
   if (!secret) return null
   const parts = token.split('.')
@@ -85,7 +98,9 @@ export async function verifyAppJwt(token: string): Promise<{ sub: string } | nul
     const payload = JSON.parse(new TextDecoder().decode(bodyBytes))
     if (typeof payload.sub !== 'string' || !payload.sub) return null
     if (typeof payload.exp !== 'number' || payload.exp <= Math.floor(Date.now() / 1000)) return null
-    return { sub: payload.sub }
+    // Backward compat: JWTs issued before token_version existed
+    // have no tv claim and count as version 0.
+    return { sub: payload.sub, tv: typeof payload.tv === 'number' ? payload.tv : 0 }
   } catch { return null }
 }
 
@@ -104,8 +119,18 @@ export async function requireAuth(req: NextRequest): Promise<AuthCtx> {
   // 1. App JWT (login/signup/verify-otp). Profile must still exist.
   const app = await verifyAppJwt(tok)
   if (app) {
-    const { data: profile } = await supabase.from('users').select('id').eq('id', app.sub).maybeSingle()
+    // Pre-011 databases have no token_version column and a named
+    // select would error for everyone; fall back to id-only then.
+    let { data: profile } = await supabase.from('users')
+      .select('id, token_version').eq('id', app.sub).maybeSingle()
+    if (!profile) {
+      const retry = await supabase.from('users').select('id').eq('id', app.sub).maybeSingle()
+      profile = retry.data ? { ...retry.data, token_version: 0 } : null
+    }
     if (!profile) return { ok: false, response: apiErr('Invalid or expired token', 401) }
+    const currentTv = typeof profile.token_version === 'number' ? profile.token_version : 0
+    if (app.tv !== currentTv)
+      return { ok: false, response: apiErr('Session revoked. Please sign in again.', 401) }
     return { ok: true, userId: app.sub, supabase }
   }
 
@@ -113,6 +138,11 @@ export async function requireAuth(req: NextRequest): Promise<AuthCtx> {
   try {
     const { data: { user }, error } = await supabase.auth.getUser(tok)
     if (error || !user) return { ok: false, response: apiErr('Invalid or expired token', 401) }
+    // An unconfirmed email proves nothing about owning that email;
+    // never let such a token act as the account (pre-hijacking).
+    // Phone-only / OAuth users have no email or a confirmed one.
+    if (user.email && !user.email_confirmed_at)
+      return { ok: false, response: apiErr('Verify your email first: tap the confirmation link we sent, then sign in.', 403) }
     return { ok: true, userId: user.id, supabase }
   } catch {
     return { ok: false, response: apiErr('Auth service error', 401) }

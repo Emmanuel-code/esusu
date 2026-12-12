@@ -1,6 +1,7 @@
 // Double-entry ledger writes. Balanced debit/credit pairs under a
 // unique source_key; replays insert nothing (unique index).
 import { round2 } from '@/lib/api-helpers'
+import { TRANSFER_FEE_GHS } from '@/lib/failsafe'
 
 type Supa = any
 export interface LedgerEntry { account: string; debit?: number; credit?: number }
@@ -49,7 +50,21 @@ export const chargeInEntries = (base: number, paymentFee: number, liability: str
   { account: liability, credit: base },
   { account: 'payment_fee_passthrough', credit: paymentFee },
 ]
-export const cashOutEntries = (amount: number, liability: string): LedgerEntry[] => [
+/**
+ * Cash out to a member by Paystack transfer: the member receives
+ * `amount` in full; Paystack additionally debits the GH₵1 transfer
+ * fee from the platform balance. The platform absorbs that fee from
+ * its platform fee / other fees, so it is booked as a platform
+ * expense — never deducted from the member:
+ *   Dr liability (amount), Dr transfer_fee_expense (GH₵1),
+ *   Cr paystack_cash (amount + GH₵1).
+ * Pass transferFee=0 only for a cash-out that is not a Paystack
+ * transfer. Callers' balance checks must cover amount + fee.
+ */
+export const cashOutEntries = (
+  amount: number, liability: string, transferFee: number = TRANSFER_FEE_GHS,
+): LedgerEntry[] => [
   { account: liability, debit: amount },
-  { account: 'paystack_cash', credit: amount },
+  { account: 'transfer_fee_expense', debit: transferFee },
+  { account: 'paystack_cash', credit: round2(amount + transferFee) },
 ]

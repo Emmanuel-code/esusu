@@ -9,8 +9,8 @@ export const GROUP_SELECT = `
   debts:member_debts(id, member_id, user_id, kind, principal, seized_offset, repaid, status, reason, created_at),
   logs:group_logs(id, type, text, created_at),
   rounds(
-    id, round_number, collector_id, due_date, payout_date, status, total_pot, total_collected,
-    contributions:round_contributions(id, member_id, amount_due, amount_paid, is_exempt, late_fee_applied, due_date, paid_at),
+    id, round_number, collector_id, due_date, payout_date, status, total_pot, total_collected, late_fee_pot_credit,
+    contributions:round_contributions(id, member_id, amount_due, amount_paid, cash_paid, manual_paid, is_exempt, late_fee_applied, due_date, paid_at),
     early_withdrawals(id, member_id, amount, note, withdrawn_at)
   )
 `

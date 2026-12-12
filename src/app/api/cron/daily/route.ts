@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { SmsService, Paystack } from '@/lib/services'
 import { timingSafeEqualStr, round2 } from '@/lib/api-helpers'
-import { applyDefault, refundCollateral, flagFraud, settlePayout, failTransfer } from '@/lib/failsafe-server'
+import { applyDefault, refundCollateral, flagFraud, settlePayout, settleWithdrawal, settleRefundTransfer, failTransfer } from '@/lib/failsafe-server'
 import { isContributionDefault } from '@/lib/failsafe'
 
 export async function GET(req: NextRequest) {
@@ -29,16 +29,10 @@ export async function GET(req: NextRequest) {
       const m = (c as any).members
       if (!m || m.status !== 'active') continue
       const paidInFull = Number(c.amount_paid) >= Number(c.amount_due)
-      if (paidInFull) {
-        if (Number(c.late_fee_applied) > 0) {
-          // Contribution settled: outstanding late fee is cleared.
-          const { data: cleared } = await supa.from('round_contributions')
-            .update({ late_fee_applied: 0 }).eq('id', c.id).gt('late_fee_applied', 0)
-            .select('id').maybeSingle()
-          if (cleared) stats.lateFeesCleared++
-        }
-        continue
-      }
+      // Paying the contribution does NOT erase an applied late fee:
+      // late_fee_applied is the outstanding fee and only paying the
+      // fee itself reduces it.
+      if (paidInFull) continue
       if (!g || Number(g.late_fee) <= 0) continue // no fee configured
       if (Number(c.late_fee_applied) > 0) continue // already applied (idempotent)
       const graceDue = new Date(round.due_date)
@@ -148,9 +142,11 @@ export async function GET(req: NextRequest) {
           .update({ status: 'success', confirmed_at: new Date().toISOString() })
           .eq('id', tx.id).in('status', ['pending', 'processing']).select('*').maybeSingle()
         if (claimed) {
+          // Cron-reconciled transfers book exactly what webhook-
+          // settled ones do: fee revenue, ledger, early_withdrawals.
           if (tx.type === 'payout') await settlePayout(supa, claimed)
-          if (tx.type === 'withdrawal' && (tx.metadata as any)?.memberId)
-            await supa.from('group_members').update({ has_collected: true }).eq('id', (tx.metadata as any).memberId)
+          else if (tx.type === 'withdrawal') await settleWithdrawal(supa, claimed)
+          else if (tx.type === 'refund') await settleRefundTransfer(supa, claimed)
           stats.payoutsReconciled++
         }
       } else if (['failed', 'reversed', 'abandoned'].includes(status)) {
@@ -161,8 +157,17 @@ export async function GET(req: NextRequest) {
       }
     } catch (e) { console.error('[CRON transfer verify]', tx.provider_reference, e) }
   }
+  // Crash-resume: payouts already marked success/settled whose
+  // round never advanced (crash mid-settle) get finished here.
+  const { data: settledPayouts } = await supa.from('transactions').select('*')
+    .eq('type', 'payout').eq('status', 'success')
+    .order('initiated_at', { ascending: false }).limit(50)
+  for (const tx of settledPayouts ?? []) {
+    try { if (await settlePayout(supa, tx)) stats.payoutsReconciled++ }
+    catch (e) { console.error('[CRON settle resume]', tx.provider_reference, e) }
+  }
   // Expire stale charge reservations (money arriving later is
-  // handled as unapplied/refund-due by the webhook, never trapped).
+  // credited by the webhook as paid-after-failed, never trapped).
   await supa.from('transactions')
     .update({ status: 'failed', failed_at: new Date().toISOString() })
     .eq('status', 'pending').lt('expires_at', new Date().toISOString())

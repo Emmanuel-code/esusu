@@ -10,7 +10,7 @@ const FD = "'Playfair Display',Georgia,serif"; const FM = "'JetBrains Mono',mono
 
 export default function AuthPage() {
   const router = useRouter()
-  const [mode, setMode] = useState<'login' | 'signup' | 'phone' | 'forgot'>('login')
+  const [mode, setMode] = useState<'login' | 'signup' | 'phone' | 'forgot'>('phone')
   const [consent, setConsent] = useState(false)
   const [notice, setNotice] = useState('')
   const [step, setStep] = useState<'input' | 'otp'>('input')
@@ -30,7 +30,9 @@ export default function AuthPage() {
 
   const getInviteCode = () => typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('invite') : null
 
-  useEffect(() => { 
+  useEffect(() => {
+    if (new URLSearchParams(window.location.search).get('expired'))
+      setNotice('Your session expired, so you were signed out. Sign in again to continue — your groups and payments are still there.')
     if (syncTokenFromCookie()) {
       const invite = getInviteCode()
       router.replace(invite ? `/join/${invite}` : '/home') 
@@ -63,7 +65,7 @@ export default function AuthPage() {
   }
 
   const handleVerify = async (digits = otp) => {
-    if (digits.join('').length < 6) { setErr('Enter the 6-digit code'); return }
+    if (digits.join('').length < 6) { setErr('Enter the 6-digit SMS code'); return }
     setErr(''); const national = normalizeGhanaPhone(phone); if (!national) { setErr('Enter a valid Ghana number'); return }
     const { error } = await verifyOtp.mutateAsync({ phone: national, cc, code: digits.join('') })
     if (error) { setErr(String(error)); return }
@@ -106,15 +108,15 @@ export default function AuthPage() {
         <div style={{ textAlign: 'center', marginBottom: 30 }}>
           <div style={{ width: 64, height: 64, borderRadius: 20, background: `linear-gradient(135deg,${C.teal},#007a63)`, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 28, fontFamily: FD, fontWeight: 900, color: C.bg, marginBottom: 14 }}>𝕾</div>
           <div style={{ fontSize: 32, fontWeight: 900, color: C.text, fontFamily: FD, letterSpacing: '-.02em' }}>Susu</div>
-          <p style={{ fontSize: 13, color: C.sub, marginTop: 4 }}>Access your savings group dashboard</p>
+          <p style={{ fontSize: 14.5, color: C.sub, marginTop: 4, lineHeight: 1.55 }}>Your susu groups, payments and receipts</p>
         </div>
 
         <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 24, padding: '30px 28px', boxShadow: '0 20px 40px rgba(0,0,0,.4)' }}>
           {/* Tabs */}
           <div style={{ display: 'flex', background: C.sf, borderRadius: 12, padding: 4, marginBottom: 24 }}>
-            {(['login', 'signup', 'phone'] as const).map(t => (
-              <button key={t} aria-pressed={mode === t} onClick={() => { setMode(t); setErr(''); setNotice(''); setStep('input') }} style={{ flex: 1, padding: '9px 4px', border: 'none', borderRadius: 9, background: mode === t ? C.card : 'transparent', color: mode === t ? C.text : C.sub, fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all .2s', boxShadow: mode === t ? `0 2px 8px rgba(0,0,0,.3), 0 0 0 1px ${C.borderHi}` : '' }}>
-                {t === 'phone' ? 'Phone' : t.charAt(0).toUpperCase() + t.slice(1)}
+            {(['phone', 'login', 'signup'] as const).map(t => (
+              <button key={t} aria-pressed={mode === t} onClick={() => { setMode(t); setErr(''); setNotice(''); setStep('input') }} style={{ flex: 1, minHeight: 48, padding: '12px 4px', border: 'none', borderRadius: 9, fontFamily: 'inherit', background: mode === t ? C.card : 'transparent', color: mode === t ? C.text : C.sub, fontSize: 14, fontWeight: 700, cursor: 'pointer', transition: 'all .2s', boxShadow: mode === t ? `0 2px 8px rgba(0,0,0,.3), 0 0 0 1px ${C.borderHi}` : '' }}>
+                {t === 'phone' ? 'Phone number' : t === 'login' ? 'Email' : 'Sign up'}
               </button>
             ))}
           </div>
@@ -122,20 +124,20 @@ export default function AuthPage() {
           {mode === 'forgot' ? (
             <div style={{ animation: 'fadeIn .3s ease' }}>
               <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Reset your password</h1>
-              <p style={{ fontSize: 13, color: C.sub, marginBottom: 20 }}>Enter your account email and we will send a reset link.</p>
+              <p style={{ fontSize: 14, color: C.sub, marginBottom: 20, lineHeight: 1.6 }}>Enter your account email and we will send a reset link.</p>
               <div style={{ marginBottom: 16 }}>
                 <label htmlFor="auth-email" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Email Address</label>
                 <input id="auth-email" autoComplete="email" type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleForgot()} placeholder="john@example.com" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
               </div>
               {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
               {notice && <div role="status" style={{ color: C.teal, fontSize: 12.5, marginBottom: 16, padding: '10px 14px', background: `${C.teal}12`, borderRadius: 10, border: `1px solid ${C.teal}22`, lineHeight: 1.6 }}>{notice}</div>}
-              <button onClick={handleForgot} disabled={isPending || !email} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: 'pointer', opacity: isPending || !email ? 0.6 : 1, marginBottom: 14 }}>Send reset link</button>
+              <button onClick={handleForgot} disabled={isPending || !email} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '14px 20px', minHeight: 52, fontSize: 15, fontWeight: 800, cursor: 'pointer', opacity: isPending || !email ? 0.6 : 1, marginBottom: 14 }}>Send reset link</button>
               <button onClick={() => { setMode('login'); setErr(''); setNotice('') }} style={{ width: '100%', background: 'none', border: 'none', color: C.teal, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Back to sign in</button>
             </div>
           ) : mode !== 'phone' ? (
             <div style={{ animation: 'fadeIn .3s ease' }}>
               <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>{mode === 'login' ? 'Welcome back' : 'Create an account'}</h1>
-              <p style={{ fontSize: 13, color: C.sub, marginBottom: 20 }}>Secure access with your email address</p>
+              <p style={{ fontSize: 14, color: C.sub, marginBottom: 20, lineHeight: 1.6 }}>Secure access with your email address</p>
 
               {mode === 'signup' && (
                 <div style={{ marginBottom: 16 }}>
@@ -156,14 +158,14 @@ export default function AuthPage() {
 
               {mode === 'login' && <div style={{ textAlign: 'right', marginTop: -8, marginBottom: 14 }}><button type="button" onClick={() => { setMode('forgot'); setErr(''); setNotice('') }} style={{ background: 'none', border: 'none', color: C.teal, fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>Forgot password?</button></div>}
               {mode === 'signup' && (
-                <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
+                <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 14, color: C.sub, lineHeight: 1.6, marginBottom: 16, cursor: 'pointer' }}>
                   <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
                   <span>I agree to the <Link href="/terms" style={{ color: C.teal, fontWeight: 700 }}>Terms</Link> and <Link href="/privacy" style={{ color: C.teal, fontWeight: 700 }}>Privacy Policy</Link>.</span>
                 </label>
               )}
               {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
 
-              <button onClick={handleEmailAuth} disabled={isPending || !email || !password} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: isPending || !email || !password ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !email || !password ? 0.6 : 1, transition: 'transform .1s active:scale(0.98)', marginBottom: 16 }}>
+              <button onClick={handleEmailAuth} disabled={isPending || !email || !password} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '14px 20px', minHeight: 52, fontSize: 15, fontWeight: 800, cursor: isPending || !email || !password ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !email || !password ? 0.6 : 1, transition: 'transform .1s active:scale(0.98)', marginBottom: 16 }}>
                 {isPending ? <Dots /> : mode === 'login' ? 'Sign In →' : 'Create Account →'}
               </button>
 
@@ -185,18 +187,19 @@ export default function AuthPage() {
             <div style={{ animation: 'fadeIn .3s ease' }}>
               {step === 'input' ? (
                 <>
-                  <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Phone Authentication</h1>
-                  <p style={{ fontSize: 13, color: C.sub, marginBottom: 20 }}>Sign in or verify your identity via SMS</p>
+                  <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Use my phone number</h1>
+                  <p style={{ fontSize: 14, color: C.sub, marginBottom: 20, lineHeight: 1.6 }}>We text you a 6-digit SMS code. No password to remember.</p>
+                  {notice && <div role="status" style={{ color: C.gold, fontSize: 14, marginBottom: 16, padding: '12px 14px', background: `${C.gold}12`, borderRadius: 10, border: `1px solid ${C.gold}33`, lineHeight: 1.6 }}>{notice}</div>}
                   
                   {process.env.NEXT_PUBLIC_PHONE_AUTH_MAINTENANCE === 'true' ? (
                     <div style={{ background: `${C.orange}10`, border: `2px dashed ${C.orange}30`, borderRadius: 16, padding: '24px 20px', textAlign: 'center', marginBottom: 10 }}>
                       <div style={{ fontSize: 36, marginBottom: 12 }}>🛠️</div>
                       <div style={{ fontSize: 15, fontWeight: 800, color: C.text, marginBottom: 6 }}>Phone Auth Maintenance</div>
                       <p style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6, marginBottom: 20 }}>
-                        SMS services are temporarily paused for maintenance. Please use **Email Login/Signup** to access the platform.
+                        SMS codes are temporarily paused for maintenance. Please use email sign-in for now.
                       </p>
                       <button onClick={() => setMode('login')} style={{ width: '100%', background: C.sf, border: `1px solid ${C.border}`, borderRadius: 10, padding: '10px 16px', color: C.teal, fontSize: 13, fontWeight: 700, cursor: 'pointer' }}>
-                        Switch to Email Auth
+                        Use email instead
                       </button>
                     </div>
                   ) : (
@@ -210,22 +213,22 @@ export default function AuthPage() {
                     </div>
                   </div>
 
-                  <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
+                  <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 14, color: C.sub, lineHeight: 1.6, marginBottom: 16, cursor: 'pointer' }}>
                     <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
                     <span>I agree to the <Link href="/terms" style={{ color: C.teal, fontWeight: 700 }}>Terms</Link> and <Link href="/privacy" style={{ color: C.teal, fontWeight: 700 }}>Privacy Policy</Link>.</span>
                   </label>
                   {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
 
-                  <button onClick={handleSend} disabled={isPending || !phone} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: isPending || !phone ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !phone ? 0.6 : 1 }}>
-                    {isPending ? <Dots /> : 'Send OTP Code →'}
+                  <button onClick={handleSend} disabled={isPending || !phone} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '14px 20px', minHeight: 52, fontSize: 15, fontWeight: 800, cursor: isPending || !phone ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !phone ? 0.6 : 1 }}>
+                    {isPending ? <Dots /> : 'Text me an SMS code →'}
                   </button>
                 </>
               )}
             </>
           ) : (
                 <>
-                  <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Verify Number</h1>
-                  <p style={{ fontSize: 13, color: C.sub, marginBottom: 22 }}>Code sent to <strong style={{ color: C.text }}>{cc} {normalizeGhanaPhone(phone) ?? phone}</strong></p>
+                  <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Enter the SMS code</h1>
+                  <p style={{ fontSize: 14, color: C.sub, marginBottom: 22, lineHeight: 1.6 }}>SMS code sent to <strong style={{ color: C.text }}>{cc} {normalizeGhanaPhone(phone) ?? phone}</strong></p>
                   
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 24 }}>
                     {otp.map((d, i) => <input key={i} ref={el => { refs.current[i] = el }} value={d} aria-label={`Code digit ${i + 1}`} autoComplete={i === 0 ? 'one-time-code' : 'off'} onChange={e => fillOtp(e.target.value, i)} onPaste={e => { e.preventDefault(); fillOtp(e.clipboardData.getData('text'), 0) }} onKeyDown={e => handleKeyDown(e, i)} maxLength={6} type="text" inputMode="numeric"
@@ -234,11 +237,11 @@ export default function AuthPage() {
 
                   {err && <div style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10 }}>{err}</div>}
 
-                  <button onClick={() => handleVerify()} disabled={isPending || otp.join('').length < 6} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: isPending || otp.join('').length < 6 ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || otp.join('').length < 6 ? 0.6 : 1 }}>
+                  <button onClick={() => handleVerify()} disabled={isPending || otp.join('').length < 6} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '14px 20px', minHeight: 52, fontSize: 15, fontWeight: 800, cursor: isPending || otp.join('').length < 6 ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || otp.join('').length < 6 ? 0.6 : 1 }}>
                     {isPending ? <Dots /> : 'Verify & Sign In'}
                   </button>
                   <div style={{ textAlign: 'center', marginTop: 18, fontSize: 12.5, color: C.sub }}>
-                    {cd > 0 ? <span>Resend in <strong style={{ color: C.teal }}>{cd}s</strong></span> : <button type="button" onClick={handleSend} style={{ background: 'none', border: 'none', color: C.teal, cursor: 'pointer', fontWeight: 700, fontFamily: 'inherit', fontSize: 12.5 }}>Resend code</button>}
+                    {cd > 0 ? <span>Resend in <strong style={{ color: C.teal }}>{cd}s</strong></span> : <button type="button" onClick={handleSend} style={{ background: 'none', border: 'none', color: C.teal, cursor: 'pointer', fontWeight: 700, fontFamily: 'inherit', fontSize: 12.5 }}>Text me a new SMS code</button>}
                   </div>
                 </>
               )}

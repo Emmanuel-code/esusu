@@ -4,18 +4,45 @@
 export const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
 export const ghs = (n: number) => `GH₵${round2(n).toFixed(2)}`
 
-export const CURRENT_RULES_VERSION = 3
+export const CURRENT_RULES_VERSION = 4
 export const COOLING_DAYS = 7
 export const TRUSTED_POT_CAP = 2000 // GH₵, until collector verified+proven
 export const PAYSTACK_FEE_PERCENT = 1.95
+/** Paystack charges 1.95% of the TOTAL charged, so a flat 1.95% added
+ *  on top of the base leaves the pot short. Gross-up: charge the
+ *  smallest pesewa total whose net after 1.95%-of-total is >= base. */
+export const PAYSTACK_NET_FACTOR = 1 - PAYSTACK_FEE_PERCENT / 100 // 0.9805
+/** Paystack transfer (payout) cost per transfer, GH₵. The platform
+ *  absorbs it from its platform fee / other fees: the member receives
+ *  the stated net amount in full and the GH₵1 is never deducted from
+ *  the member. Balance checks must therefore cover payout + this fee. */
+export const TRANSFER_FEE_GHS = 1
 export const EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT = 1
 /** Paystack collection fee passed to the member, shown before paying.
  *  Premium is all-in (platform absorbs it). Pot accounting uses the
  *  base amount only; the fee never enters the pot. */
 export function chargeBreakdown(baseAmount: number, type: string): { base: number; paymentFee: number; total: number } {
   const base = round2(Math.max(0, baseAmount))
-  const paymentFee = type === 'premium' ? 0 : round2(base * PAYSTACK_FEE_PERCENT / 100)
-  return { base, paymentFee, total: round2(base + paymentFee) }
+  if (type === 'premium' || base === 0) return { base, paymentFee: 0, total: base }
+  const total = Math.ceil((base / PAYSTACK_NET_FACTOR) * 100 - 1e-9) / 100
+  return { base, paymentFee: round2(total - base), total: round2(total) }
+}
+/** Platform fee % actually charged: clamped to 0–10, default 2.
+ *  Display must use this so the shown % always equals the charged %. */
+export function effectivePlatformFeePercent(p: number | null | undefined): number {
+  const v = Number(p ?? 2)
+  return Number.isFinite(v) && v >= 0 && v <= 10 ? round2(v) : 2
+}
+/** Late fee still payable: applied minus already paid (partial
+ *  payments count; paying the contribution never waives it). */
+export function lateFeeOutstanding(applied: number, alreadyPaid: number): number {
+  return round2(Math.max(0, Number(applied || 0) - Number(alreadyPaid || 0)))
+}
+/** Early-withdrawal availability, matching the server: verified cash
+ *  paid in by others + late-fee pot credit − already drawn. Manual
+ *  mark-paid money never counts. */
+export function withdrawAvailable(o: { cashCollected: number; lateFeeCredit?: number; alreadyDrawn: number }): number {
+  return round2(Math.max(0, Number(o.cashCollected || 0) + Number(o.lateFeeCredit || 0) - Number(o.alreadyDrawn || 0)))
 }
 /** Platform floor: admin may set higher, never below 1%. */
 export function effectiveEarlyWithdrawalFeePercent(p: number | null | undefined): number {
@@ -217,7 +244,11 @@ export function effectiveCollateralDue(groupCollateral: number, amount: number, 
 
 /** The exact group rules a member accepts before joining (snapshot). */
 export function groupRulesSnapshot(g: GroupRulesInput) {
-  const fee = g.platformFeePercent ?? 2
+  const fee = effectivePlatformFeePercent(g.platformFeePercent)
+  const pot = round2(g.amount * Math.max(0, g.maxMembers - 1))
+  const platformFeeExample = round2(pot * fee / 100)
+  const chargeExample = chargeBreakdown(g.amount, 'contribution')
+  const collateralFloor = round2(g.trustedCircle ? g.amount / 2 : g.amount)
   const payBeforeJoin = g.payBeforeJoin ?? GROUP_RULE_DEFAULTS.payBeforeJoin
   const guarantorRequired = g.guarantorRequired ?? GROUP_RULE_DEFAULTS.guarantorRequired
   const earlyWithdrawalAllowed = g.earlyWithdrawalAllowed ?? GROUP_RULE_DEFAULTS.earlyWithdrawalAllowed
@@ -239,23 +270,27 @@ export function groupRulesSnapshot(g: GroupRulesInput) {
     platformFeePercent: fee,
     orderRule: ROTATION_RULE_TEXT,
     summary: [
-      `Pay ${ghs(g.amount)} every ${g.frequency} round. The collector that round does not pay; the pot is ${ghs(g.amount * Math.max(0, g.maxMembers - 1))}.`,
+      `Pay ${ghs(g.amount)} every ${g.frequency} round. The collector that round does not pay; the pot is ${ghs(pot)}.`,
+      `Net pot example: a full pot of ${ghs(pot)} minus the ${fee}% platform fee (${ghs(platformFeeExample)}) pays ${ghs(pot - platformFeeExample)} to a non-premium collector; a Premium collector receives the full ${ghs(pot)}. The ${ghs(TRANSFER_FEE_GHS)} Paystack transfer cost is paid by the platform out of its fees — it is never deducted from the member, who receives the stated net amount in full.`,
       g.collateral > 0
-        ? `Pay ${ghs(g.collateral)} collateral before the cycle starts. It is returned when the cycle ends clean; if you collect and then stop paying, it is used to cover what you owe.`
-        : 'This group has no collateral.',
+        ? `Pay ${ghs(g.collateral)} collateral (security money) before the cycle starts. It is returned when the cycle ends clean; if you collect and then stop paying, it is used to cover what you owe. New/unproven members post at least ${ghs(collateralFloor)} even if that is more than the admin amount. The Paystack payment fee you pay on top of collateral goes to Paystack and is not returned with the collateral.`
+        : `The admin set collateral to ${ghs(0)}, but the platform floor still applies: new/unproven members still post ${ghs(collateralFloor)} collateral (security money${g.trustedCircle ? ', half a contribution in a trusted/family circle' : ', one contribution'}) before collecting. Proven members post ${ghs(0)} in this group. Collateral is returned when the cycle ends clean; the Paystack payment fee paid on top of it goes to Paystack and is not returned.`,
       newMemberCollectLast ? ROTATION_RULE_TEXT : 'Collection order in this group follows join order (the admin turned off new-member-collect-last). The order is still locked at cycle start and shown to everyone.',
       payBeforeJoin
         ? `Pay before you join: collateral plus your first ${ghs(g.amount)} contribution are paid upfront before your spot becomes active. The first contribution is held and applied to your first round.`
         : 'No upfront first contribution: you pay collateral (if any) before the cycle starts, then contribute each round.',
       guarantorRequired
-        ? 'Collecting early with a new or low-trust record needs a guarantor: another verified member who agrees in the app to cover you up to a stated amount if you default.'
+        ? 'Collecting early with a new or low-trust record needs a guarantor (a person who backs you): another verified member who agrees in the app to cover you up to a stated amount if you default.'
         : 'This group admin turned off the guarantor requirement for early collectors. Collateral, default debt and platform fraud checks still apply.',
       'Platform minimums no admin can waive, in any group including family: one account per phone and verified ID, NO verified ID = NO payout, and payout only to a mobile money number matching your verified phone/name.',
       ...(g.trustedCircle ? [`This is a trusted/family circle: collateral default is lower and the guarantor is optional, but ID, phone and payout name-match stay mandatory, new/unproven members still post at least half a contribution as collateral, and the pot is capped at ${ghs(TRUSTED_POT_CAP)} until the collector is verified and proven.`] : []),
-      `Late payment after ${g.graceDays} grace day(s) adds a ${ghs(g.lateFee)} late fee: half goes to the group pot, half is platform revenue.`,
-      `Payments (contribution, collateral, upfront, late fee, debt repayment) add Paystack's ${PAYSTACK_FEE_PERCENT}% payment fee on top, shown before you pay. The pot itself is contributions only. Premium price is all-in.`,
+      `Late payment after ${g.graceDays} grace day(s) adds a ${ghs(g.lateFee)} late fee: half goes to the group pot, half is platform revenue. Paying the contribution afterwards does not waive the late fee — it stays payable until paid (partial payments reduce it).`,
+      `Payments (contribution, collateral, upfront, late fee, debt repayment) add Paystack's ${PAYSTACK_FEE_PERCENT}% payment fee on top, grossed up so the full amount still counts after Paystack takes its cut of the total — example: a ${ghs(g.amount)} contribution costs ${ghs(chargeExample.total)} in total (${ghs(chargeExample.paymentFee)} fee), shown before you pay. The pot itself is contributions only. Premium price is all-in. Paying in instalments grosses up each instalment separately and rounds up to the pesewa each time, so splitting can cost a few pesewas more in fees.`,
       'If you collect and then miss a payment past the grace period, or leave owing money: your collateral is applied to the debt, your guarantor is charged up to their cap, the rest stays as a recorded debt, and you cannot join new groups until it is cleared.',
-      `A ${fee}% platform fee is deducted from non-premium payouts (Premium pays 0%). Early withdrawal is Premium-only, only from money already paid in, and carries a ${earlyWithdrawalFeePercent}% fee (platform minimum ${EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT}%; the admin may set it higher, never lower), shown before you confirm.`,
+      `A ${fee}% platform fee is deducted from non-premium payouts (Premium pays 0%). If Premium lapses before your round completes, the platform fee applies only to cash still to be paid out at completion — money you already withdrew early while Premium is never charged the platform fee afterwards.`,
+      ...(earlyWithdrawalAllowed
+        ? [`Early withdrawal is Premium-only, only from verified money already paid in, and carries a ${earlyWithdrawalFeePercent}% fee (platform minimum ${EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT}%; the admin may set it higher, never lower), shown before you confirm. You receive the amount minus that fee; the ${ghs(TRANSFER_FEE_GHS)} transfer cost is paid by the platform, not deducted from you.`]
+        : []),
     ],
   }
 }
@@ -280,7 +315,8 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     title: 'Collateral',
     body: [
       'Some groups ask for collateral before the cycle starts. It is your security money, held against the chance that you collect and then stop paying.',
-      'Finish the cycle clean and your collateral is sent back to your mobile money. If you default, only the amount you owe is taken from it — any remainder is still yours and is refunded.',
+      'Finish the cycle clean and your collateral is sent back to your mobile money. If you default, only the amount you owe is taken from it — any remainder is still yours and is refunded. The Paystack payment fee you paid on top when posting collateral goes to Paystack and is not returned with the collateral.',
+      'Even if a group admin sets collateral to GH₵0, new/unproven members still post security money of at least one contribution (half a contribution in a trusted/family circle). That platform floor cannot be switched off, and it is shown before you join.',
     ],
   },
   {
@@ -294,7 +330,8 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     title: 'Late fees and grace period',
     body: [
       'Each group sets a grace period in days and a late fee. Pay within the grace period and nothing extra is charged. After it, the late fee is added once for that round. Half of every late fee goes to the group pot (the collector receives it), half is platform revenue.',
-      'You can pay a contribution in instalments. Every payment is recorded; a round is only settled when the full amount is in.',
+      'Paying the contribution late does not waive the late fee. The late fee stays outstanding until it is paid; partial payments reduce what is left, and the exact amount still payable is shown in the app.',
+      'You can pay a contribution in instalments. Every payment is recorded; a round is only settled when the full amount is in. Each instalment carries its own grossed-up Paystack fee rounded up to the pesewa, so splitting a payment can cost a few pesewas more in fees than paying once.',
     ],
   },
   {
@@ -310,22 +347,26 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     title: 'Early withdrawal',
     body: [
       'Premium members who are collecting this round may withdraw early, but only from contributions already paid in by other members — never from money that has not arrived.',
-      'Anything withdrawn early is deducted from the final pot for that round. Early withdrawal carries a fee of at least 1% (platform minimum — your group admin may set it higher, never lower). The exact fee and the amount you will receive are shown before you confirm.',
+      'Anything withdrawn early is deducted from the final pot for that round. Early withdrawal carries a fee of at least 1% (platform minimum — your group admin may set it higher, never lower). The exact fee and the amount you will receive are shown before you confirm. You receive that stated net amount in full — the GH₵1 Paystack transfer cost is paid by the platform out of its fees, never deducted from you.',
+      'If your Premium lapses before the round completes, money you already withdrew early while Premium is never charged the platform payout fee afterwards. The platform fee at round completion applies only to cash still to be paid out then.',
     ],
   },
   {
     title: 'Leaving a group (exit) and debt',
     body: [
-      'Leave before collecting: you exit, and any collateral remainder due to you is refunded to your mobile money (it is not always instant — the app tells you honestly if it is pending).',
-      'Leave after collecting: the contributions for the rounds still to come become a debt. Collateral and guarantor cover what they can; the rest stays recorded until repaid.',
+      'Leave before collecting: you exit, and any collateral remainder due to you is refunded to your mobile money. Refunds are not instant: the refund is recorded as pending, checked (identity, payout name-match, any debt it must first cover), then sent by transfer — the app shows it as pending until Paystack confirms, and tells you the reason if it is held (for example no saved payment method, a name mismatch, or the platform balance needing a top-up). Do not assume a pending refund has been paid.',
+      'Leave after collecting: the contributions for the rounds still to come become a debt. Collateral and guarantor cover what they can; the rest stays recorded until repaid. Any collateral remainder after covering the debt follows the same pending-then-sent refund process above.',
     ],
   },
   {
     title: 'Fees',
     body: [
-      'A 2% platform fee is deducted from non-premium payouts. Premium (GH₵49/month or GH₵399/year) pays 0% payout fee and unlocks early withdrawal and the AI advisor. The Premium price is all-in.',
-      'When you pay a contribution, collateral, upfront amount, late fee or debt repayment, Paystack\'s 1.95% payment fee is added on top and shown before you pay (example: GH₵100 contribution + GH₵1.95 fee = GH₵101.95 total). The fee goes to Paystack, not into the pot — the pot is contributions only, so collectors are never shorted by it.',
-      'Early withdrawal fee: at least 1%, shown before you confirm. Late fees split half to the group pot, half to the platform.',
+      'A 2% platform fee is deducted from non-premium payouts (the exact % for your group is shown before you join and is the % actually charged). Example: a GH₵500 pot minus 2% (GH₵10) pays GH₵490 to a non-premium collector. Premium (GH₵49/month or GH₵399/year) pays 0% payout fee and unlocks early withdrawal and the AI advisor. The Premium price is all-in.',
+      'Premium does not auto-renew: you pay once for the month or year you choose, it ends when that period ends, and nothing is charged again unless you buy it again. Premium payments are not refundable once the period has started, except where the payment was taken in error or Premium was never activated — contact support with the payment reference in those cases.',
+      'If Premium lapses mid-round after an early withdrawal, the platform fee at round completion applies only to cash still to be paid out — amounts already withdrawn while Premium are not charged again.',
+      'When you pay a contribution, collateral, upfront amount, late fee or debt repayment, Paystack\'s 1.95% payment fee is added on top, grossed up because Paystack takes 1.95% of the total charged (example: a GH₵100 contribution costs GH₵101.99 in total — GH₵1.99 fee — so the full GH₵100 still counts). The exact total is shown before you pay. The fee goes to Paystack, not into the pot — the pot is contributions only, so collectors are never shorted by it. Paying in instalments grosses up and rounds up each instalment separately, so splitting can cost a few pesewas more.',
+      'Every payout, early withdrawal and refund transfer also costs GH₵1 in Paystack transfer fees. The platform absorbs that GH₵1 from its platform fee and other fees: you receive the stated net amount in full and the GH₵1 is never deducted from you.',
+      'Early withdrawal fee: at least 1%, shown before you confirm. Late fees split half to the group pot, half to the platform, and are not waived by paying the contribution afterwards. The payment fee paid on top of collateral is not returned when collateral is refunded.',
       'Payments and payouts run through Paystack in Ghana cedis. A payment counts only when Paystack confirms it — if money leaves your account without confirmation in the app, keep the reference and contact support instead of paying again.',
     ],
   },
@@ -365,6 +406,20 @@ export function commissionOnCash(cashCollected: number, feePercent: number, prem
   if (premium) return 0
   const pct = Number.isFinite(feePercent) && feePercent >= 0 && feePercent <= 10 ? feePercent : 2
   return round2(Math.max(0, cashCollected) * pct / 100)
+}
+/**
+ * Commission due at round completion. Amounts already withdrawn early
+ * are EXCLUDED from the commission base: early withdrawal is
+ * Premium-only, so charging commission on them later (e.g. Premium
+ * lapsed before round end) would double-charge money taken fee-free.
+ * Only the cash still to be paid out at completion bears commission,
+ * and only if the collector is not Premium at completion.
+ */
+export function commissionOnRemainingCash(o: {
+  cashCollected: number; alreadyWithdrawn: number; feePercent: number; premium: boolean
+}): number {
+  const remaining = Math.max(0, Number(o.cashCollected || 0) - Number(o.alreadyWithdrawn || 0))
+  return commissionOnCash(remaining, o.feePercent, o.premium)
 }
 /** A new charge may not exceed what is still owed after counting
  *  live (unexpired) pending reservations for the same obligation. */

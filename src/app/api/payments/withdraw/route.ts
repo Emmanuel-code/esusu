@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, isPremiumActive } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
 import { collectorGate, payoutHoldCheck, audit, claimRoundLock } from '@/lib/failsafe-server'
-import { velocityExceeded, ghs, effectiveEarlyWithdrawalFeePercent } from '@/lib/failsafe'
+import { velocityExceeded, ghs, effectiveEarlyWithdrawalFeePercent, TRANSFER_FEE_GHS } from '@/lib/failsafe'
 
 const schema = z.object({
   groupId: z.string().uuid(),
@@ -110,6 +110,16 @@ export async function POST(req: NextRequest) {
   }).select().single()
   if (error || !tx) return apiErr('Failed to create withdrawal record', 500)
 
+  // Recheck membership AFTER inserting the reservation: if the
+  // member exited (or was forfeited) in between, abort and fail
+  // the transaction instead of paying an exited member.
+  const { data: memberAfter } = await supa.from('group_members')
+    .select('status,waitlist').eq('id', member.id).maybeSingle()
+  if (!memberAfter || memberAfter.status !== 'active' || memberAfter.waitlist) {
+    await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() })
+      .eq('id', tx.id).eq('status', 'pending')
+    return apiErr('Your membership is no longer active; withdrawal cancelled.', 409)
+  }
   const afterReserve = await availableFor(supa, roundId, member.id)
   if (afterReserve < 0) {
     await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
@@ -118,8 +128,13 @@ export async function POST(req: NextRequest) {
 
   try {
     const balance = await Paystack.getBalance()
-    if (balance < netAmount) throw new PaystackError('Platform balance does not cover this withdrawal. Held, not sent — contact support.', { ambiguous: false })
+    if (balance < netAmount + TRANSFER_FEE_GHS) throw new PaystackError('Platform balance does not cover this withdrawal. Held, not sent — contact support.', { ambiguous: false })
     const recipientCode = await ensureTransferRecipient(supa, pm, user?.name ?? 'Susu Member')
+    // Final recheck immediately before money moves.
+    const { data: memberFinal } = await supa.from('group_members')
+      .select('status,waitlist').eq('id', member.id).maybeSingle()
+    if (!memberFinal || memberFinal.status !== 'active' || memberFinal.waitlist)
+      throw new PaystackError('Membership no longer active; withdrawal cancelled before transfer.', { ambiguous: false })
     await Paystack.initiateTransfer({
       amount: netAmount, recipient: recipientCode,
       reason: note ?? `Susu early withdrawal Round ${round.round_number}`, reference,

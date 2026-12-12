@@ -21,10 +21,7 @@ export function middleware(req: NextRequest) {
   if (PUBLIC_API.some(p => pathname === p)) return NextResponse.next()
   if (PUBLIC_PAGES.some(p => pathname === p || pathname.startsWith(p + '/'))) return NextResponse.next()
 
-  if (pathname === '/') {
-    const tok = req.cookies.get('susu_token')?.value || req.headers.get('authorization')?.slice(7)
-    return NextResponse.redirect(new URL(tok ? '/home' : '/auth', req.url))
-  }
+  if (pathname === '/') return NextResponse.next() // public landing explainer
 
   if (pathname.startsWith('/api/')) {
     if (!req.headers.get('authorization')?.startsWith('Bearer '))
