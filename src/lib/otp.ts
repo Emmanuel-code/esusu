@@ -63,9 +63,11 @@ async function findAuthUser(supa: SupabaseClient, match: (u: any) => boolean): P
 
 export function findAuthUserByPhone(supa: SupabaseClient, phone: string) {
   const digits = phone.replace(/\D/g, '')
+  // ONLY the auth-verified phone. user_metadata is attacker-controlled
+  // (pre-hijacking: plant a victim's phone, victim OTP lands in the
+  // attacker's account) and must never match.
   return findAuthUser(supa, u =>
-    (u.phone && u.phone.replace(/\D/g, '') === digits) ||
-    (u.user_metadata?.phone && String(u.user_metadata.phone).replace(/\D/g, '') === digits))
+    u.phone && u.phone.replace(/\D/g, '') === digits && u.phone_confirmed_at)
 }
 
 export function findAuthUserByEmail(supa: SupabaseClient, email: string) {

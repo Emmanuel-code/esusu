@@ -4,6 +4,12 @@ const withPWA = require('next-pwa')({
   register: true,
   skipWaiting: true,
   fallbacks: { document: '/offline' },
+  // Never cache authenticated API responses on shared/resold phones.
+  runtimeCaching: [
+    { urlPattern: /\/api\//, handler: 'NetworkOnly', options: { precacheFallback: { fallbackURL: '/offline' } } },
+    { urlPattern: /^https?:\/\/[^/]+\/$/, handler: 'NetworkFirst',
+      options: { cacheName: 'pages', expiration: { maxEntries: 32, maxAgeSeconds: 86400 } } },
+  ],
 })
 
 /** @type {import('next').NextConfig} */
@@ -17,6 +23,7 @@ const nextConfig = {
         { key: 'X-Content-Type-Options',    value: 'nosniff' },
         { key: 'X-Frame-Options',           value: 'DENY' },
         { key: 'Referrer-Policy',           value: 'strict-origin-when-cross-origin' },
+        { key: 'Content-Security-Policy',   value: "default-src 'self'; script-src 'self' 'unsafe-inline' https://js.paystack.co; style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; font-src 'self' https://fonts.gstatic.com; img-src 'self' data: https://*.supabase.co; connect-src 'self' https://*.supabase.co https://api.paystack.co; frame-src https://checkout.paystack.com; object-src 'none'; base-uri 'self'" },
       ],
     }]
   },

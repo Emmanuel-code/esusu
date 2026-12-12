@@ -10,7 +10,7 @@ export async function GET(req: NextRequest) {
       supa.from('users').select('id', { count: 'exact', head: true }),
       supa.from('groups').select('id', { count: 'exact', head: true }).eq('cycle_status', 'active'),
       supa.from('users').select('id', { count: 'exact', head: true }).eq('verification_status', 'pending'),
-      supa.from('transactions').select('amount,type').eq('status', 'success'),
+      supa.from('transactions').select('amount,type,refunded_amount').in('status', ['success','partially_refunded','refunded']),
       supa.from('platform_revenue').select('amount, type'),
       supa.from('group_logs').select('*, group:groups(name)').order('created_at', { ascending: false }).limit(5),
     ])
@@ -18,10 +18,14 @@ export async function GET(req: NextRequest) {
     const sum = (types: string[]) => round2((txRes.data ?? [])
       .filter(t => types.includes(t.type))
       .reduce((s, t) => s + Number(t.amount), 0))
-    const contributionsIn = sum(['contribution', 'collateral', 'late_fee'])
-    const paidOut = sum(['withdrawal', 'payout'])
-    // Honest figure: cash taken in from members minus cash paid back
-    // out. Premium subscriptions are platform revenue, not member cash.
+    // All member cash in (incl. upfront + debt repayment), minus
+    // refunds of that cash, minus cash paid back out. Manual
+    // mark-paid never appears here (no transaction = no cash).
+    const refundedBack = round2((txRes.data ?? [])
+      .reduce((acc, t: any) => acc + Number(t.refunded_amount ?? 0), 0))
+    const contributionsIn = round2(
+      sum(['contribution', 'collateral', 'late_fee', 'upfront', 'debt_repayment']) - refundedBack)
+    const paidOut = sum(['withdrawal', 'payout', 'refund'])
     const totalLiquidity = round2(contributionsIn - paidOut)
 
     const revs = revenueRes.data ?? []
@@ -34,7 +38,7 @@ export async function GET(req: NextRequest) {
       activeGroups: groupsRes.count ?? 0,
       pendingVerifications: pendingRes.count ?? 0,
       totalLiquidity,
-      liquidityLabel: 'Member cash held (contributions + collateral + late fees − withdrawals − payouts)',
+      liquidityLabel: 'Member cash held (all verified cash in incl. upfront/debt repayment, minus refunds, withdrawals, payouts and collateral refunds)',
       liquidityBreakdown: { contributionsIn, paidOut },
       revenue: { total: totalRevenue, commission: commissionRevenue, premium: premiumRevenue },
       recentLogs: logsRes.data ?? [],

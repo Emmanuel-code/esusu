@@ -2,10 +2,14 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, round2, isPremiumActive } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
-import { collectorGate, payoutHoldCheck, refundCollateral, audit } from '@/lib/failsafe-server'
-import { velocityExceeded } from '@/lib/failsafe'
+import { collectorGate, payoutHoldCheck, audit, claimRoundLock } from '@/lib/failsafe-server'
+import { velocityExceeded, payoutFromCash, commissionOnCash } from '@/lib/failsafe'
 
-const schema = z.object({ roundId: z.string().uuid().optional() })
+const schema = z.object({
+  roundId: z.string().uuid().optional(),
+  // Explicit admin consent to pay a short pot (cash collected < gross).
+  confirmShortfall: z.boolean().optional(),
+})
 
 export async function POST(req: NextRequest, { params }: { params: { id: string } }) {
   const auth = await requireAuth(req)
@@ -18,6 +22,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!group) return apiErr('Group not found', 404)
   if (group.created_by !== auth.userId) return apiErr('Only group admin can complete rounds', 403)
   if (group.cycle_status !== 'active') return apiErr('Group is not in active cycle', 400)
+  if (group.frozen) return apiErr(`Group is frozen: ${group.frozen_reason ?? 'support review'}. No payout until resolved.`, 409)
 
   const { data: round } = await supa.from('rounds').select('*')
     .eq('group_id', params.id)
@@ -26,6 +31,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!round) return apiErr('Round not found', 404)
   if (round.round_number !== group.current_round) return apiErr('Only the current round can be completed', 400)
   if (round.status === 'paid_out') return apiErr('Round already paid out', 409)
+  if (round.status === 'payout_pending') return apiErr('Payout already in progress for this round. Do not retry — it settles or reopens automatically.', 409)
   if (round.status !== 'open') return apiErr('Round is not open', 400)
 
   const { data: collector } = await supa.from('group_members').select('*')
@@ -41,13 +47,22 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const memberCount = activeMembers?.length ?? 0
   if (memberCount < 2) return apiErr('Not enough active members to complete a round', 400)
 
-  // Collector is exempt: pot comes from the other members only.
+  // Take the round lock first: a concurrent early withdrawal either
+  // already reserved (counted below) or loses the lock and fails.
+  const lock = await claimRoundLock(supa, round.id)
+  if (lock === null) return apiErr('Round is being changed by another request. Try again in a moment.', 409)
+
   const grossPot = round2(Number(group.amount) * (memberCount - 1))
   const { data: contribs } = await supa.from('round_contributions')
-    .select('amount_paid,is_exempt').eq('round_id', round.id)
-  const totalCollected = round2((contribs ?? [])
+    .select('amount_paid,cash_paid,manual_paid,is_exempt').eq('round_id', round.id)
+  // ONLY verified cash funds a payout. Manual mark-paid money was
+  // paid outside eSusu and is excluded by construction.
+  const cashCollected = round2((contribs ?? [])
     .filter((c: any) => !c.is_exempt)
-    .reduce((s: number, c: any) => s + Number(c.amount_paid), 0))
+    .reduce((s: number, c: any) => s + Number(c.cash_paid ?? 0), 0))
+  const manualCollected = round2((contribs ?? [])
+    .filter((c: any) => !c.is_exempt)
+    .reduce((s: number, c: any) => s + Number(c.manual_paid ?? 0), 0))
 
   const { data: wtxs } = await supa.from('transactions').select('amount,type,status')
     .eq('round_id', round.id).in('type', ['withdrawal', 'payout'])
@@ -61,17 +76,18 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const premium = isPremiumActive(collectorUser)
   const feePercentRaw = Number(group.platform_fee_percent ?? 2.0)
   const feePercent = Number.isFinite(feePercentRaw) && feePercentRaw >= 0 && feePercentRaw <= 10 ? feePercentRaw : 2.0
-  const commission = premium ? 0 : round2(grossPot * (feePercent / 100))
-  const payout = round2(totalCollected - alreadyWithdrawn - commission)
+  const commission = commissionOnCash(cashCollected, feePercent, premium)
+  const payout = payoutFromCash({ cashCollected, alreadyWithdrawn, commission })
 
-  if (totalCollected <= 0) return apiErr('No contributions collected yet for this round', 400)
-  if (payout <= 0) {
+  if (cashCollected <= 0)
+    return apiErr('No verified cash collected in eSusu for this round yet. Manual marks do not fund payouts.', 400)
+  if (payout <= 0)
+    return apiErr(`Cash collected GHS ${cashCollected.toFixed(2)} minus withdrawals GHS ${alreadyWithdrawn.toFixed(2)} minus commission GHS ${commission.toFixed(2)} leaves no payout. Round stays open.`, 400)
+  if (cashCollected < grossPot && !p.data.confirmShortfall)
     return apiErr(
-      `Collected GHS ${totalCollected.toFixed(2)} minus withdrawals GHS ${alreadyWithdrawn.toFixed(2)} minus commission GHS ${commission.toFixed(2)} leaves no payout. Round stays open.`,
-      400)
-  }
+      `Short pot: verified cash GHS ${cashCollected.toFixed(2)} of GHS ${grossPot.toFixed(2)} gross${manualCollected > 0 ? ` (GHS ${manualCollected.toFixed(2)} was marked paid outside eSusu and cannot fund this payout)` : ''}. Collect the rest first, or resend with confirmShortfall=true to pay the short pot with the shortfall on record.`,
+      409)
 
-  // Fail-safe gates: rules re-acceptance, guarantor, cooling period.
   const gate = await collectorGate(supa, { group, member: collector, memberCount })
   if (gate) return apiErr(gate, 403)
   const dayAgo = new Date(Date.now() - 86400000).toISOString()
@@ -89,16 +105,25 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   const hold = await payoutHoldCheck(supa, { userId: collector.user_id, groupId: params.id, pm })
   if (hold) return apiErr(hold, 409)
 
-  // Idempotent claim: only one caller can move open → paid_out.
-  const { data: claimed } = await supa.from('rounds')
-    .update({ status: 'paid_out', payout_date: new Date().toISOString().split('T')[0], total_pot: grossPot, total_collected: totalCollected })
-    .eq('id', round.id).eq('status', 'open')
-    .select('id').maybeSingle()
-  if (!claimed) return apiErr('Round already paid out', 409)
+  // Solvency: prove the Paystack balance covers this payout.
+  try {
+    const balance = await Paystack.getBalance()
+    if (balance < payout)
+      return apiErr(`Platform balance (GHS ${balance.toFixed(2)}) does not cover this payout (GHS ${payout.toFixed(2)}). Round stays open; contact support.`, 503)
+  } catch (e) {
+    return apiErr('Could not verify platform balance. Payout not sent; try again shortly.', 503)
+  }
 
+  // Claim open -> payout_pending. The round does NOT advance and the
+  // collector is NOT marked collected until transfer.success.
+  const { data: claimed } = await supa.from('rounds')
+    .update({ status: 'payout_pending', total_pot: grossPot, total_collected: cashCollected })
+    .eq('id', round.id).eq('status', 'open').eq('lock_version', lock)
+    .select('id').maybeSingle()
+  if (!claimed) return apiErr('Round changed by another request. Try again.', 409)
   const revertRound = async () => {
     await supa.from('rounds').update({ status: 'open', payout_date: null })
-      .eq('id', round.id).eq('status', 'paid_out')
+      .eq('id', round.id).eq('status', 'payout_pending')
   }
 
   const reference = genRef('PAY')
@@ -107,12 +132,9 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     type: 'payout', status: 'pending', amount: payout, currency: 'GHS',
     provider: pm.provider, provider_reference: reference,
     description: `Round ${round.round_number} payout — ${group.name}`,
-    metadata: { memberId: collector.id, roundNumber: round.round_number, grossPot, totalCollected, alreadyWithdrawn, commission, feePercent: premium ? 0 : feePercent },
+    metadata: { memberId: collector.id, roundNumber: round.round_number, grossPot, cashCollected, manualCollected, alreadyWithdrawn, commission, feePercent: premium ? 0 : feePercent, shortfallConfirmed: !!p.data.confirmShortfall },
   }).select().single()
-  if (txErr || !tx) {
-    await revertRound()
-    return apiErr('Failed to record payout. Round stays open.', 500)
-  }
+  if (txErr || !tx) { await revertRound(); return apiErr('Failed to record payout. Round stays open.', 500) }
 
   try {
     const recipientCode = await ensureTransferRecipient(supa, pm, collectorUser.name ?? 'Susu Member')
@@ -122,67 +144,28 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     })
   } catch (e) {
     console.error('[complete-round transfer]', e)
-    if (e instanceof PaystackError && e.ambiguous) {
-      // Money may be on its way. Keep round claimed + tx pending;
-      // the transfer webhook (or daily cron reconciliation) settles it.
+    if (e instanceof PaystackError && e.ambiguous)
       return apiErr('Payout transfer is unconfirmed and still pending. Do not retry — it will be reconciled automatically.', 503)
-    }
     await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
     await revertRound()
     return apiErr(e instanceof PaystackError ? e.message : 'Payout transfer failed. Round stays open.', 503)
   }
 
-  // Transfer initiated successfully: settle the round.
-  await supa.from('group_members').update({ has_collected: true }).eq('id', collector.id)
-  await supa.from('users').update({
-    rounds_completed: (collectorUser.rounds_completed ?? 0) + 1,
-    total_collected: round2(Number(collectorUser.total_collected ?? 0) + payout),
-  }).eq('id', collector.user_id)
-
-  if (commission > 0) {
-    const { data: existingRev } = await supa.from('platform_revenue').select('id')
-      .eq('source_group_id', params.id).eq('type', 'commission')
-      .eq('metadata->>roundId', round.id).maybeSingle()
-    if (!existingRev) {
-      await supa.from('platform_revenue').insert({
-        type: 'commission', amount: commission,
-        source_user_id: collector.user_id, source_group_id: params.id, source_tx_id: tx.id,
-        metadata: { roundId: round.id, roundNumber: round.round_number, grossPot, feePercent },
-      })
-    }
-  }
-
   await supa.from('group_logs').insert({
     group_id: params.id, user_id: auth.userId, type: 'payout',
-    text: `Round ${round.round_number} payout of GHS ${payout.toFixed(2)} sent (collected GHS ${totalCollected.toFixed(2)}, withdrawn GHS ${alreadyWithdrawn.toFixed(2)}, commission GHS ${commission.toFixed(2)}).`,
+    text: `Round ${round.round_number} payout of GHS ${payout.toFixed(2)} initiated from verified cash GHS ${cashCollected.toFixed(2)} (withdrawn GHS ${alreadyWithdrawn.toFixed(2)}, commission GHS ${commission.toFixed(2)}). Round completes when Paystack confirms.`,
   })
   await supa.from('notifications').insert({
-    user_id: collector.user_id, type: 'payout', title: '💰 Round Complete!',
-    body: `Round ${round.round_number} complete. GHS ${payout.toFixed(2)} is being sent to your ${pm.provider} account (collected GHS ${totalCollected.toFixed(2)}${alreadyWithdrawn > 0 ? `, already withdrawn GHS ${alreadyWithdrawn.toFixed(2)}` : ''}${commission > 0 ? `, platform fee GHS ${commission.toFixed(2)}` : ', no platform fee'}).`,
+    user_id: collector.user_id, type: 'payout', title: '💰 Payout on its way',
+    body: `GHS ${payout.toFixed(2)} is being sent to your ${pm.provider} account. It is confirmed only when Paystack reports success — watch for the confirmation.`,
   })
-  await supa.from('transactions')
-    .update({ metadata: { ...(tx.metadata as any), settled: true } }).eq('id', tx.id)
-  await audit(supa, auth.userId, 'round_completed', {
+  await audit(supa, auth.userId, 'round_payout_initiated', {
     targetType: 'round', targetId: round.id, groupId: params.id,
-    detail: { payout, commission, collectorMemberId: collector.id },
+    detail: { payout, commission, cashCollected, manualCollected, collectorMemberId: collector.id },
   })
-  await supa.rpc('advance_to_next_round', { p_group_id: params.id })
-  // Cycle finished? Return remaining collateral to clean members.
-  const { data: after } = await supa.from('groups').select('cycle_status').eq('id', params.id).maybeSingle()
-  if (after?.cycle_status === 'complete') {
-    const { data: members } = await supa.from('group_members').select('*')
-      .eq('group_id', params.id).in('status', ['active', 'exited'])
-    for (const m of members ?? []) {
-      if (Number(m.collateral_balance ?? 0) > 0 && !m.default_flag) {
-        await refundCollateral(supa, { group, member: m, reason: 'cycle complete' })
-          .catch(e => console.error('[collateral refund]', e))
-      }
-    }
-  }
-
   return apiOk({
-    completed: true, nextRound: group.current_round + 1,
-    netPayout: payout, commission, grossPot, totalCollected, alreadyWithdrawn,
+    initiated: true, status: 'payout_pending', netPayout: payout, commission,
+    grossPot, cashCollected, manualCollected, alreadyWithdrawn,
     transactionId: tx.id, reference,
   })
 }

@@ -7,6 +7,7 @@ import { createHash } from 'crypto'
 import { round2, genRef } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient, MOMO_TRANSFER_CODES } from '@/lib/services'
 import { toGhanaLocalAccount, normalizeAnyPhone } from '@/lib/phone'
+import { recordLedger, cashInEntries, cashOutEntries } from '@/lib/ledger'
 import {
   ghs, seizeMath, guarantorCharge, namesMatch, coolingHold,
   needsGuarantor, CURRENT_RULES_VERSION, groupRulesSnapshot, isProven, TRUSTED_POT_CAP,
@@ -94,15 +95,24 @@ export async function applyDefault(supa: Supa, o: {
   const owed = round2(o.owed)
   const { data: existing } = await supa.from('member_debts')
     .select('*').eq('source_key', o.sourceKey).maybeSingle()
+  // Replay: return only if seizure already recorded; a crash after
+  // the debt insert resumes instead of trapping the default half-done.
+  let debt = existing
   if (existing) {
-    return { debt: existing, seized: Number(existing.seized_offset), guarantorCharged: 0, outstanding: debtOutstanding(existing), replay: true }
+    const { data: seizeRow } = await supa.from('collateral_seizures')
+      .select('id').eq('idempotency_key', `seize:${o.sourceKey}`).maybeSingle()
+    const collateralLeft = round2(Number(member.collateral_balance ?? 0))
+    if (seizeRow || collateralLeft <= 0 || debtOutstanding(existing) <= 0) {
+      return { debt: existing, seized: Number(existing.seized_offset), guarantorCharged: 0, outstanding: debtOutstanding(existing), replay: true }
+    }
+  } else {
+    const { data: created, error } = await supa.from('member_debts').insert({
+      group_id: group.id, member_id: member.id, user_id: member.user_id,
+      kind: o.kind, principal: owed, reason: o.reason, source_key: o.sourceKey,
+    }).select().single()
+    if (error || !created) throw new Error(`Failed to record debt: ${error?.message ?? 'unknown'}`)
+    debt = created
   }
-
-  const { data: debt, error } = await supa.from('member_debts').insert({
-    group_id: group.id, member_id: member.id, user_id: member.user_id,
-    kind: o.kind, principal: owed, reason: o.reason, source_key: o.sourceKey,
-  }).select().single()
-  if (error || !debt) throw new Error(`Failed to record debt: ${error?.message ?? 'unknown'}`)
 
   // ── Seize collateral (only what's owed) ──
   const collateralBefore = round2(Number(member.collateral_balance ?? 0))
@@ -114,7 +124,8 @@ export async function applyDefault(supa: Supa, o: {
       remainder: remainderCollateral, reason: o.reason,
       idempotency_key: `seize:${o.sourceKey}`,
     })
-    if (!seizeErr) {
+    if (seizeErr) throw new Error(`Collateral seizure failed: ${seizeErr.message}`)
+    {
       await supa.from('group_members').update({
         collateral_balance: remainderCollateral,
         collateral_seized_total: round2(Number(member.collateral_seized_total ?? 0) + seized),
@@ -135,7 +146,11 @@ export async function applyDefault(supa: Supa, o: {
           .select('*').eq('id', o.contributionId).maybeSingle()
         if (contrib) {
           const newPaid = Math.min(Number(contrib.amount_due), round2(Number(contrib.amount_paid) + seized))
-          await supa.from('round_contributions').update({ amount_paid: newPaid }).eq('id', contrib.id)
+          const appliedCash = round2(newPaid - Number(contrib.amount_paid))
+          await supa.from('round_contributions').update({
+            amount_paid: newPaid,
+            cash_paid: round2(Number(contrib.cash_paid ?? 0) + appliedCash),
+          }).eq('id', contrib.id)
           const { data: contribs } = await supa.from('round_contributions')
             .select('amount_paid').eq('round_id', contrib.round_id)
           await supa.from('rounds').update({
@@ -161,14 +176,15 @@ export async function applyDefault(supa: Supa, o: {
           .select('*').eq('id', guar.guarantor_member_id).maybeSingle()
         // Guarantor's own collateral is seized first; rest is their debt.
         const gSeize = seizeMath(guarantorCharged, Number(gMember?.collateral_balance ?? 0))
-        const { data: gDebt } = await supa.from('member_debts').insert({
+        const { data: gDebt, error: gDebtErr } = await supa.from('member_debts').insert({
           group_id: group.id, member_id: guar.guarantor_member_id,
           user_id: guar.guarantor_user_id, kind: 'guarantor',
           principal: guarantorCharged, seized_offset: gSeize.seized,
           reason: `Guarantor charge for a default in "${group.name}" (cap ${ghs(Number(guar.cap_amount))})`,
           source_key: `guarantor:${o.sourceKey}`,
         }).select().single()
-        if (gDebt && gSeize.seized > 0 && gMember) {
+        if (gDebtErr || !gDebt) throw new Error(`Guarantor charge failed: ${gDebtErr?.message ?? 'unknown'}`)
+        if (gSeize.seized > 0 && gMember) {
           await supa.from('collateral_seizures').insert({
             group_id: group.id, member_id: gMember.id, user_id: guar.guarantor_user_id,
             debt_id: gDebt.id, amount: gSeize.seized, owed_before: guarantorCharged,
@@ -180,6 +196,19 @@ export async function applyDefault(supa: Supa, o: {
             collateral_balance: gSeize.remainderCollateral,
             collateral_seized_total: round2(Number(gMember.collateral_seized_total ?? 0) + gSeize.seized),
           }).eq('id', gMember.id)
+          // Guarantor collateral seized is real cash: allocate it to
+          // the shorted contribution so the pot is funded, not kept.
+          if (o.contributionId) {
+            const { data: contrib } = await supa.from('round_contributions')
+              .select('*').eq('id', o.contributionId).maybeSingle()
+            if (contrib) {
+              const newPaid = Math.min(Number(contrib.amount_due), round2(Number(contrib.amount_paid) + gSeize.seized))
+              await supa.from('round_contributions').update({
+                amount_paid: newPaid,
+                cash_paid: round2(Number(contrib.cash_paid ?? 0) + round2(newPaid - Number(contrib.amount_paid))),
+              }).eq('id', contrib.id)
+            }
+          }
         }
         await supa.from('group_guarantors').update({
           charged_amount: round2(Number(guar.charged_amount) + guarantorCharged),
@@ -240,7 +269,8 @@ export async function refundCollateral(supa: Supa, o: {
   const owed = await openDebtTotal(supa, member.user_id)
   if (owed > 0) return { status: 'pending', amount, detail: `Held against open debt of ${ghs(owed)}` }
 
-  const reference = `COLREF-${member.id}`
+  const epoch = round2(Number(member.collateral_refunded_total ?? 0) + Number(member.collateral_seized_total ?? 0))
+  const reference = `COLREF-${member.id}-${Math.round(epoch * 100)}-${Math.round(amount * 100)}`
   const { data: existing } = await supa.from('transactions')
     .select('*').eq('provider_reference', reference).maybeSingle()
   if (existing && ['pending', 'processing', 'success'].includes(existing.status))
@@ -271,7 +301,22 @@ export async function refundCollateral(supa: Supa, o: {
   } else {
     await supa.from('transactions').update({ status: 'pending', amount, failed_at: null }).eq('id', tx.id)
   }
+  // Reserve the balance atomically first: a concurrent refund/seize
+  // cannot draw the same collateral twice. Failure restores it.
+  const { data: reserved } = await supa.from('group_members')
+    .update({ collateral_balance: 0, collateral_paid: false,
+      collateral_refunded_total: round2(Number(member.collateral_refunded_total ?? 0) + amount) })
+    .eq('id', member.id).eq('collateral_balance', amount).select('id').maybeSingle()
+  if (!reserved) return { status: 'pending', amount, detail: 'Collateral balance changed; refund will be retried' }
+  const restore = async () => {
+    await supa.from('group_members').update({
+      collateral_balance: amount, collateral_paid: true,
+      collateral_refunded_total: round2(Number(member.collateral_refunded_total ?? 0)),
+    }).eq('id', member.id)
+  }
   try {
+    const balance = await Paystack.getBalance()
+    if (balance < amount) { await restore(); return { status: 'pending', amount, detail: 'Platform balance is short; refund held, not sent' } }
     const { data: u } = await supa.from('users').select('name').eq('id', member.user_id).maybeSingle()
     const recipient = await ensureTransferRecipient(supa, pm, u?.name ?? 'Susu Member')
     await Paystack.initiateTransfer({
@@ -282,16 +327,10 @@ export async function refundCollateral(supa: Supa, o: {
     if (e instanceof PaystackError && e.ambiguous)
       return { status: 'pending', amount, detail: 'Refund transfer unconfirmed; webhook will settle it' }
     await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
+    await restore()
     return { status: 'failed', amount, detail: e instanceof Error ? e.message : 'Refund transfer failed' }
   }
-  // Reserve the balance so a second refund cannot draw it again;
-  // webhook confirms arrival. On transfer failure the cron/admin
-  // can re-run: balance is restored by the failure handler below.
-  await supa.from('group_members').update({
-    collateral_balance: 0,
-    collateral_refunded_total: round2(Number(member.collateral_refunded_total ?? 0) + amount),
-    collateral_paid: false,
-  }).eq('id', member.id)
+  // Balance already reserved above; webhook confirms arrival.
   await groupLog(supa, group.id, null, 'info', `Collateral refund of ${ghs(amount)} sent to a member (${o.reason}).`)
   return { status: 'sent', amount, detail: 'Refund transfer initiated' }
 }
@@ -306,16 +345,21 @@ export async function payoutHoldCheck(supa: Supa, o: {
   userId: string; groupId?: string; pm: any
 }): Promise<string | null> {
   const { data: u } = await supa.from('users')
-    .select('id,name,phone,verification_status,fraud_hold,fraud_hold_reason,id_number_hash')
+    .select('id,name,phone,verification_status,fraud_hold,fraud_hold_reason,id_number_hash,account_frozen,account_frozen_reason')
     .eq('id', o.userId).maybeSingle()
   if (!u) return 'Account not found. Contact support via the Support page.'
   if (u.fraud_hold)
     return `Payout on hold: ${u.fraud_hold_reason ?? 'account under review'}. Contact support via the Support page.`
+  if (u.account_frozen)
+    return `Payout on hold: this account is frozen${u.account_frozen_reason ? ` (${u.account_frozen_reason})` : ''} pending a support/dispute review. Contact support via the Support page.`
   // Platform rule, no admin override, family groups included.
   if (u.verification_status !== 'verified')
     return 'Payout on hold: no verified ID, no payout. Verify your ID in your profile first — this is a platform rule no group admin can switch off. Contact support via the Support page if your ID is stuck in review.'
 
   const hold = async (reason: string, detail: string, sourceKey: string) => {
+    const { data: released } = await supa.from('payout_holds').select('id')
+      .eq('source_key', sourceKey).eq('status', 'released').limit(1).maybeSingle()
+    if (released) return null // admin already reviewed this exact hold
     // Partial unique index (open holds only); insert, ignore dupes.
     await supa.from('payout_holds').insert(
       { user_id: o.userId, group_id: o.groupId ?? null, payment_method_id: o.pm?.id ?? null, reason, detail, source_key: sourceKey })
@@ -368,6 +412,11 @@ export async function collectorGate(supa: Supa, o: {
   group: any; member: any; memberCount: number
 }): Promise<string | null> {
   const { group, member } = o
+  if (group.frozen)
+    return `This group is frozen${group.frozen_reason ? `: ${group.frozen_reason}` : ''}. No payout or withdrawal until support resolves it. Contact support via the Support page.`
+  const owedElsewhere = await openDebtTotal(supa, member.user_id)
+  if (owedElsewhere > 0)
+    return `You have an unpaid susu debt of ${ghs(owedElsewhere)}. Repay it before collecting or withdrawing in any group.`
   if ((member.rules_version_accepted ?? 0) < requiredRulesVersion(group))
     return `The group rules changed (version ${requiredRulesVersion(group)}). Read and accept the new rules in the group before collecting.`
   const { data: u } = await supa.from('users')
@@ -395,3 +444,115 @@ export async function collectorGate(supa: Supa, o: {
 }
 
 export { genRef }
+
+/** CAS lock on a round: withdraw and complete-round both take it, so
+ *  they can never draw the same pot concurrently. Returns new version. */
+export async function claimRoundLock(supa: Supa, roundId: string): Promise<number | null> {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const { data: round } = await supa.from('rounds')
+      .select('lock_version,status').eq('id', roundId).maybeSingle()
+    if (!round || round.status !== 'open') return null
+    const v = Number(round.lock_version ?? 0)
+    const { data: claimed } = await supa.from('rounds')
+      .update({ lock_version: v + 1 }).eq('id', roundId)
+      .eq('lock_version', v).eq('status', 'open').select('lock_version').maybeSingle()
+    if (claimed) return v + 1
+  }
+  return null
+}
+
+/** Settle a payout ONLY on confirmed transfer success: round ->
+ *  paid_out, collector marked, commission booked, ledger written,
+ *  next round advanced. Idempotent via metadata.settled CAS. */
+export async function settlePayout(supa: Supa, tx: any): Promise<boolean> {
+  const meta = (tx.metadata as any) ?? {}
+  if (meta.settled) return false
+  const { data: claimed } = await supa.from('transactions')
+    .update({ metadata: { ...meta, settled: true } })
+    .eq('id', tx.id).eq('status', 'success').select('id').maybeSingle()
+  if (!claimed) return false
+  const commission = round2(Number(meta.commission ?? 0))
+  if (tx.round_id) {
+    await supa.from('rounds').update({
+      status: 'paid_out', payout_date: new Date().toISOString().split('T')[0],
+    }).eq('id', tx.round_id).in('status', ['open', 'payout_pending'])
+  }
+  if (meta.memberId)
+    await supa.from('group_members').update({ has_collected: true }).eq('id', meta.memberId)
+  const { data: u } = await supa.from('users')
+    .select('rounds_completed,total_collected').eq('id', tx.user_id).maybeSingle()
+  if (u) await supa.from('users').update({
+    rounds_completed: (u.rounds_completed ?? 0) + 1,
+    total_collected: round2(Number(u.total_collected ?? 0) + Number(tx.amount)),
+  }).eq('id', tx.user_id)
+  if (commission > 0) {
+    const { data: existingRev } = await supa.from('platform_revenue').select('id')
+      .eq('source_tx_id', tx.id).maybeSingle()
+    if (!existingRev) await supa.from('platform_revenue').insert({
+      type: 'commission', amount: commission, source_user_id: tx.user_id,
+      source_group_id: tx.group_id, source_tx_id: tx.id,
+      metadata: { roundId: tx.round_id, roundNumber: meta.roundNumber },
+    })
+  }
+  await recordLedger(supa, {
+    sourceKey: `payout:${tx.provider_reference}`, transactionId: tx.id,
+    groupId: tx.group_id, userId: tx.user_id, memo: 'Round payout settled',
+    entries: [
+      ...cashOutEntries(Number(tx.amount), 'member_pot_liability'),
+      ...(commission > 0 ? [
+        { account: 'member_pot_liability', debit: commission },
+        { account: 'platform_revenue', credit: commission },
+      ] : []),
+    ],
+  }).catch(e => console.error('[ledger payout]', e))
+  if (tx.group_id) {
+    await supa.rpc('advance_to_next_round', { p_group_id: tx.group_id })
+    const { data: after } = await supa.from('groups').select('*').eq('id', tx.group_id).maybeSingle()
+    if (after?.cycle_status === 'complete') {
+      const { data: members } = await supa.from('group_members').select('*')
+        .eq('group_id', tx.group_id).in('status', ['active', 'exited'])
+      for (const m of members ?? []) {
+        if (Number(m.collateral_balance ?? 0) > 0 && !m.default_flag)
+          await refundCollateral(supa, { group: after, member: m, reason: 'cycle complete' })
+            .catch(e => console.error('[collateral refund]', e))
+      }
+    }
+  }
+  return true
+}
+
+/** Transfer failed/reversed: reopen a payout_pending round so the
+ *  collector is never stranded unpaid; restore collateral refunds;
+ *  a reversal AFTER success becomes a recorded debt + fraud flag. */
+export async function failTransfer(supa: Supa, tx: any, reversedAfterSuccess = false): Promise<void> {
+  const meta = (tx.metadata as any) ?? {}
+  if (tx.type === 'payout' && tx.round_id && !reversedAfterSuccess) {
+    await supa.from('rounds').update({ status: 'open', payout_date: null })
+      .eq('id', tx.round_id).eq('status', 'payout_pending')
+  }
+  if (reversedAfterSuccess && ['payout', 'withdrawal', 'refund'].includes(tx.type)) {
+    await supa.from('member_debts').insert({
+      group_id: tx.group_id, member_id: meta.memberId ?? null, user_id: tx.user_id,
+      kind: 'correction', principal: Number(tx.amount),
+      reason: `Transfer ${tx.provider_reference} reversed after success; amount must be repaid or re-sent by support`,
+      source_key: `reversal:${tx.provider_reference}`,
+    }).then(() => null, () => null)
+    await flagFraud(supa, 'transfer_reversed_after_success',
+      `Transfer ${tx.provider_reference} (${ghs(Number(tx.amount))}) reversed after success.`,
+      { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `flag:reversal:${tx.provider_reference}` })
+    if (tx.group_id) await supa.from('groups')
+      .update({ frozen: true, frozen_reason: 'A payout transfer was reversed after success; support review required' })
+      .eq('id', tx.group_id)
+  }
+  if (tx.type === 'refund' && meta.kind === 'collateral_refund' && meta.memberId && !reversedAfterSuccess) {
+    const { data: m } = await supa.from('group_members')
+      .select('collateral_balance,collateral_refunded_total').eq('id', meta.memberId).maybeSingle()
+    if (m) await supa.from('group_members').update({
+      collateral_balance: round2(Number(m.collateral_balance ?? 0) + Number(tx.amount)),
+      collateral_refunded_total: Math.max(0, round2(Number(m.collateral_refunded_total ?? 0) - Number(tx.amount))),
+      collateral_paid: true,
+    }).eq('id', meta.memberId)
+  }
+  await notify(supa, tx.user_id, 'payment', '❌ Transfer Failed',
+    `Your ${tx.type} of ${ghs(Number(tx.amount))} could not be completed${tx.type === 'payout' ? ' — the round has been reopened and no money was lost from the pot' : ''}. Contact support via the Support page if this repeats.`)
+}

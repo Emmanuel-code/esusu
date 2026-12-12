@@ -23,7 +23,8 @@ export async function POST(req: NextRequest) {
   const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr(p.error.issues[0].message, 400)
   const amount = round2(p.data.amount)
-  if (Math.abs(amount) > 100000) return apiErr('Correction too large', 400)
+  if (Math.abs(amount) > 5000) return apiErr('Correction too large (max GH₵5,000 per correction; larger needs a support case + second review)', 400)
+  if (p.data.userId === auth.userId) return apiErr('Admins cannot correct their own ledger', 403)
 
   const { data: target } = await supa.from('users').select('id,name').eq('id', p.data.userId).maybeSingle()
   if (!target) return apiErr('User not found', 404)

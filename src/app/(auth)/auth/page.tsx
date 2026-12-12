@@ -49,6 +49,7 @@ export default function AuthPage() {
       if (!consent) { setErr('Please agree to the Terms and Privacy Policy to create an account'); return }
       const res = await signup.mutateAsync({ email, password, name })
       if (res.error) setErr(res.error)
+      else if ((res.data as any)?.needsEmailVerification) { setMode('login'); setErr('Account created. Check your email, tap the confirmation link, then sign in here.') }
       else router.replace(getInviteCode() ? `/join/${getInviteCode()}` : '/home')
     }
   }

@@ -1,6 +1,6 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, rateLimit, clientIp, signAppJwt, toCamel } from '@/lib/api-helpers'
+import { apiOk, apiErr, rateLimit, clientIp } from '@/lib/api-helpers'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { findAuthUserByEmail } from '@/lib/otp'
 
@@ -25,7 +25,7 @@ export async function POST(req: NextRequest) {
   if (existingProfile) return apiErr('User with this email already exists', 400)
 
   const { data: { user: authUser }, error: createError } = await supa.auth.admin.createUser({
-    email, password, email_confirm: true, user_metadata: { name },
+    email, password, email_confirm: false, user_metadata: { name },
   })
   if (createError || !authUser) return apiErr(createError?.message ?? 'Failed to create account', 500)
 
@@ -33,7 +33,7 @@ export async function POST(req: NextRequest) {
   let { data: profile } = await supa.from('users').select('*').eq('id', authUser.id).maybeSingle()
   if (!profile) {
     const { data: created, error: profileError } = await supa.from('users')
-      .insert({ id: authUser.id, email, name, trust_score: 80 })
+      .insert({ id: authUser.id, email, name, trust_score: 50 })
       .select().maybeSingle()
     profile = created
     if (profileError || !profile) {
@@ -50,11 +50,13 @@ export async function POST(req: NextRequest) {
     if (named) profile = named
   }
 
-  let accessToken: string
-  try {
-    accessToken = await signAppJwt({ sub: authUser.id, email })
-  } catch {
-    return apiErr('System error: JWT configuration missing', 500)
-  }
-  return apiOk({ user: toCamel(profile), accessToken })
+  // No session until the email is verified: an unverified signup
+  // must not become a usable (pre-hijacked) account. Supabase sends
+  // the confirmation email (Auth email confirm must be ON).
+  await supa.auth.resend({ type: 'signup', email }).catch(() => null)
+  return apiOk({
+    needsEmailVerification: true,
+    message: 'Account created. Check your email and tap the confirmation link, then sign in.',
+    user: { email, name },
+  }, 201)
 }

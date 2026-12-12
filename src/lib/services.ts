@@ -1,5 +1,4 @@
 import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
-import axios from 'axios'
 import { toGhanaLocalAccount } from '@/lib/phone'
 
 const PS_BASE = 'https://api.paystack.co'
@@ -86,6 +85,20 @@ export const Paystack = {
     })
   },
 
+  /** Paystack balance (GHS). Throws ambiguous on network failure —
+   *  callers fail closed before sending money they cannot prove. */
+  async getBalance(): Promise<number> {
+    const data = await psFetch('/balance')
+    const row = Array.isArray(data) ? data.find((b: any) => b.currency === 'GHS') : null
+    if (!row || typeof row.balance !== 'number')
+      throw new PaystackError('Paystack balance unavailable', { ambiguous: true })
+    return row.balance / 100
+  },
+
+  async getTransfer(reference: string) {
+    return psFetch(`/transfer/verify/${encodeURIComponent(reference)}`)
+  },
+
   async createTransferRecipient(o: { type: string; name: string; accountNumber: string; bankCode: string; currency: string }) {
     return psFetch('/transferrecipient', {
       method: 'POST',
@@ -117,7 +130,9 @@ export async function ensureTransferRecipient(
   pm: { id: string; type: string; provider: string; number: string; paystack_authorization_code?: string | null },
   accountName: string,
 ): Promise<string> {
-  if (pm.paystack_authorization_code) return pm.paystack_authorization_code
+  // Never trust a cached recipient code: it could have been planted
+  // via direct DB writes. Always derive the recipient from the
+  // verified number + provider on the payment method itself.
   if (pm.type !== 'momo') {
     throw new PaystackError('Only mobile money payment methods can receive transfers right now. Add a MoMo method and make it your default.', { ambiguous: false })
   }
@@ -138,41 +153,44 @@ export async function ensureTransferRecipient(
   return r.recipient_code
 }
 
-// ── Africa's Talking (OTP + reminder SMS) ─────────────────
-export const AfricasTalking = {
+// ── Arkesel SMS (OTP + reminders; Emmanuel's call 2026-12-12,
+// same provider as HEEDKEA, Ghana pricing, MoMo top-up) ─────
+// POST https://sms.arkesel.com/api/v2/sms/send, header api-key,
+// body { sender, message, recipients: ["233..."] }, success
+// { status: "success" }. Sender ID ESUSU must be registered in the
+// Arkesel dashboard. Missing key = honest error, never fake success.
+export const Arkesel = {
+  configured(): boolean {
+    return Boolean(process.env.ARKESEL_API_KEY)
+  },
   async sendSms(to: string, message: string) {
-    const username = process.env.AFRICAS_TALKING_USERNAME || 'sandbox'
-    const apiKey = process.env.AFRICAS_TALKING_API_KEY
-    if (!apiKey) throw new Error("Africa's Talking is not configured")
-    if (process.env.NODE_ENV === 'production' && username === 'sandbox')
-      throw new Error("Africa's Talking sandbox credentials cannot send SMS in production; set a live AFRICAS_TALKING_USERNAME")
-    const base = username === 'sandbox'
-      ? 'https://api.sandbox.africastalking.com/version1'
-      : 'https://api.africastalking.com/version1'
+    const apiKey = process.env.ARKESEL_API_KEY
+    if (!apiKey) throw new Error('SMS is not configured (ARKESEL_API_KEY missing). OTP cannot be sent.')
+    const sender = process.env.ARKESEL_SENDER_ID || 'ESUSU'
+    const digits = to.replace(/\D/g, '')
+    const recipient = digits.startsWith('0') && digits.length === 10 ? `233${digits.slice(1)}` : digits
+    let r: Response
     try {
-      const r = await axios.post(`${base}/messaging`,
-        new URLSearchParams({ username, to, message }).toString(),
-        {
-          headers: {
-            apiKey,
-            Accept: 'application/json',
-            'Content-Type': 'application/x-www-form-urlencoded',
-          },
-          timeout: 10000,
-        },
-      )
-      return r.data
-    } catch (err: any) {
-      console.error('[AT] SMS error:', err.response?.data || err.message)
-      throw new Error(`Africa's Talking error: ${err.message}`)
+      r = await fetch('https://sms.arkesel.com/api/v2/sms/send', {
+        method: 'POST',
+        headers: { 'api-key': apiKey, 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sender, message: message.slice(0, 1000), recipients: [recipient] }),
+        signal: AbortSignal.timeout(10000),
+      })
+    } catch (e) {
+      throw new Error(`Arkesel SMS network error: ${(e as Error).message}`)
     }
+    const json = await r.json().catch(() => null)
+    if (!r.ok || json?.status !== 'success')
+      throw new Error(`Arkesel SMS failed (HTTP ${r.status})${json?.message ? `: ${json.message}` : ''}`)
+    return json
   },
 }
 
 export const SmsService = {
   sendPaymentReminders(members: { phone: string; name: string; groupName: string; amount: number; dueDate: string }[]) {
     return Promise.allSettled(members.map(m =>
-      AfricasTalking.sendSms(
+      Arkesel.sendSms(
         m.phone,
         `Hi ${m.name.split(' ')[0]}, your Susu contribution of GHS ${m.amount} for "${m.groupName}" is due ${m.dueDate}. Pay via the app to avoid a late fee.`,
       ),

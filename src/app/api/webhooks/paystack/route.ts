@@ -2,7 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { Paystack } from '@/lib/services'
 import { PREMIUM_PRICES, round2 } from '@/lib/api-helpers'
-import { notify, groupLog, debtOutstanding } from '@/lib/failsafe-server'
+import { notify, groupLog, debtOutstanding, settlePayout, failTransfer, flagFraud } from '@/lib/failsafe-server'
+import { recordLedger, cashInEntries, cashOutEntries } from '@/lib/ledger'
+import { refundSlice } from '@/lib/failsafe'
 import { ghs } from '@/lib/failsafe'
 
 const ok = () => new NextResponse('OK', { status: 200 })
@@ -49,31 +51,24 @@ export async function POST(req: NextRequest) {
       case 'transfer.failed':
       case 'transfer.reversed': {
         if (!eData.reference) return ok()
-        // Notify only if THIS event transitioned the transaction.
+        const { data: existing } = await supa.from('transactions')
+          .select('*').eq('provider_reference', eData.reference).maybeSingle()
+        if (!existing) return ok()
+        if (existing.status === 'success') {
+          // Reversal after success: money clawed back. Record debt,
+          // freeze group, flag — never silently ignore.
+          const { data: claimed } = await supa.from('transactions')
+            .update({ status: 'reversed', failed_at: new Date().toISOString() })
+            .eq('id', existing.id).eq('status', 'success').select('*').maybeSingle()
+          if (claimed) await failTransfer(supa, claimed, true)
+          return ok()
+        }
         const { data: tx } = await supa.from('transactions')
           .update({ status: 'failed', failed_at: new Date().toISOString() })
           .eq('provider_reference', eData.reference)
           .in('status', ['pending', 'processing'])
-          .select('user_id,amount,type').maybeSingle()
-        if (tx) {
-          const { data: fullTx } = await supa.from('transactions')
-            .select('metadata,group_id').eq('provider_reference', eData.reference).maybeSingle()
-          const meta = (fullTx?.metadata as any) ?? {}
-          if (tx.type === 'refund' && meta.kind === 'collateral_refund' && meta.memberId) {
-            const { data: m } = await supa.from('group_members')
-              .select('collateral_balance,collateral_refunded_total').eq('id', meta.memberId).maybeSingle()
-            if (m) await supa.from('group_members').update({
-              collateral_balance: round2(Number(m.collateral_balance ?? 0) + Number(tx.amount)),
-              collateral_refunded_total: Math.max(0, round2(Number(m.collateral_refunded_total ?? 0) - Number(tx.amount))),
-              collateral_paid: true,
-            }).eq('id', meta.memberId)
-          }
-          await supa.from('notifications').insert({
-            user_id: tx.user_id, type: 'payment',
-            title: '❌ Transfer Failed',
-            body: `Your ${tx.type} of GHS ${Number(tx.amount).toFixed(2)} could not be processed. Please contact support.`,
-          })
-        }
+          .select('*').maybeSingle()
+        if (tx) await failTransfer(supa, tx, false)
         return ok()
       }
       case 'subscription.disable': {
@@ -190,6 +185,12 @@ async function onTransferSuccess(supa: any, eData: any): Promise<NextResponse> {
         transaction_id: tx.id, amount: tx.amount, note: tx.note ?? null,
       }, { onConflict: 'transaction_id' })
       if (error) throw error
+      if (meta.memberId) await supa.from('group_members').update({ has_collected: true }).eq('id', meta.memberId)
+      await recordLedger(supa, {
+        sourceKey: `withdrawal:${tx.provider_reference}`, transactionId: tx.id,
+        groupId: tx.group_id, userId: tx.user_id, memo: 'Early withdrawal settled',
+        entries: cashOutEntries(Number(meta.netAmount ?? tx.amount), 'member_pot_liability'),
+      }).catch(e => console.error('[ledger withdrawal]', e))
       if (!meta.notified) {
         await supa.from('group_logs').insert({
           group_id: tx.group_id, user_id: tx.user_id, type: 'withdrawal',
@@ -202,7 +203,12 @@ async function onTransferSuccess(supa: any, eData: any): Promise<NextResponse> {
         await supa.from('transactions').update({ metadata: { ...meta, notified: true } }).eq('id', tx.id)
       }
     } else if (tx.type === 'payout') {
-      if (meta.memberId) await supa.from('group_members').update({ has_collected: true }).eq('id', meta.memberId)
+      // Settlement (round advance, commission, ledger) happens here,
+      // on confirmed success — never at initiation. finish() marks
+      // tx success after this handler, so settle via a status flip:
+      await supa.from('transactions').update({ status: 'success', confirmed_at: new Date().toISOString() })
+        .eq('id', tx.id).eq('status', 'processing')
+      await settlePayout(supa, { ...tx, status: 'success' })
       if (!meta.notified) {
         await supa.from('group_logs').insert({
           group_id: tx.group_id, user_id: tx.user_id, type: 'payout',
@@ -214,12 +220,19 @@ async function onTransferSuccess(supa: any, eData: any): Promise<NextResponse> {
         })
         await supa.from('transactions').update({ metadata: { ...meta, notified: true } }).eq('id', tx.id)
       }
-    } else if (tx.type === 'refund' && !meta.notified) {
+    } else if (tx.type === 'refund') {
+      await recordLedger(supa, {
+        sourceKey: `refund-out:${tx.provider_reference}`, transactionId: tx.id,
+        groupId: tx.group_id, userId: tx.user_id, memo: 'Collateral refund settled',
+        entries: cashOutEntries(Number(tx.amount), 'collateral_liability'),
+      }).catch(e => console.error('[ledger refund]', e))
+      if (!meta.notified) {
       await supa.from('notifications').insert({
         user_id: tx.user_id, type: 'payment', title: '✅ Refund Sent',
         body: `GHS ${Number(tx.amount).toFixed(2)} has been refunded to your mobile money account.`,
       })
       await supa.from('transactions').update({ metadata: { ...meta, notified: true } }).eq('id', tx.id)
+      }
     }
   })
 }
@@ -234,16 +247,33 @@ async function handleCharge(supa: any, tx: any) {
         .eq('id', tx.contribution_id).eq('member_id', meta.memberId).eq('round_id', tx.round_id).maybeSingle()
       if (!contrib) throw new Error('contribution row not found')
       if (!meta.credited) {
-        // Increment, capped at amount due (never overwrite).
-        const newPaid = Math.min(Number(contrib.amount_due), round2(Number(contrib.amount_paid) + amount))
+        const { data: roundRow } = await supa.from('rounds').select('status').eq('id', tx.round_id).maybeSingle()
+        const applied = roundRow?.status === 'open'
+          ? Math.max(0, Math.min(amount, round2(Number(contrib.amount_due) - Number(contrib.amount_paid))))
+          : 0
+        const excess = round2(amount - applied)
+        const newPaid = round2(Number(contrib.amount_paid) + applied)
         const { error } = await supa.from('round_contributions')
           .update({
-            amount_paid: newPaid, paid_at: new Date().toISOString(),
-            // Paid in full: any outstanding late fee is cleared.
+            amount_paid: newPaid,
+            cash_paid: round2(Number(contrib.cash_paid ?? 0) + applied),
+            paid_at: new Date().toISOString(),
             ...(newPaid >= Number(contrib.amount_due) ? { late_fee_applied: 0 } : {}),
           }).eq('id', contrib.id)
         if (error) throw error
-        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+        await recordLedger(supa, {
+          sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+          groupId: tx.group_id, userId: tx.user_id, memo: 'Contribution confirmed',
+          entries: cashInEntries(amount, excess > 0 ? 'unapplied_liability' : 'member_pot_liability'),
+        })
+        if (excess > 0) {
+          await flagFraud(supa, 'unapplied_payment',
+            `${ghs(excess)} of contribution ${tx.provider_reference} could not be applied (round ${roundRow?.status ?? 'unknown'} / already paid). Refund due to member.`,
+            { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `unapplied:${tx.provider_reference}` })
+          await notify(supa, tx.user_id, 'payment', 'Payment received — refund due',
+            `${ghs(amount)} arrived but ${ghs(excess)} could not be applied to that round. It is recorded as owed back to you; contact support via the Support page with reference ${tx.provider_reference}. Do not pay again.`)
+        }
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true, appliedAmount: applied, excessAmount: excess } }).eq('id', tx.id)
         // Maintain trust-score counters exactly once per transaction.
         const { data: u } = await supa.from('users')
           .select('total_contributed,total_payments,on_time_payments,streak').eq('id', tx.user_id).maybeSingle()
@@ -270,9 +300,18 @@ async function handleCharge(supa: any, tx: any) {
     }
     case 'collateral': {
       if (!meta.memberId || !tx.group_id) throw new Error('collateral tx missing ids')
-      const { data: member } = await supa.from('group_members').select('id')
+      const { data: member } = await supa.from('group_members').select('id,status')
         .eq('id', meta.memberId).eq('group_id', tx.group_id).eq('user_id', tx.user_id).maybeSingle()
       if (!member) throw new Error('collateral member mismatch')
+      if (['exited','forfeit'].includes(member.status)) {
+        await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+          groupId: tx.group_id, userId: tx.user_id, memo: 'Stale collateral, refund due',
+          entries: cashInEntries(amount, 'unapplied_liability') })
+        await flagFraud(supa, 'unapplied_payment', `Stale collateral ${tx.provider_reference} paid after exit; refund due.`,
+          { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `unapplied:${tx.provider_reference}` })
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true, excessAmount: amount } }).eq('id', tx.id)
+        break
+      }
       if (!meta.credited) {
         const { data: m } = await supa.from('group_members')
           .select('collateral_balance').eq('id', meta.memberId).maybeSingle()
@@ -282,6 +321,9 @@ async function handleCharge(supa: any, tx: any) {
         }).eq('id', meta.memberId)
         await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
       }
+      await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+        groupId: tx.group_id, userId: tx.user_id, memo: 'Collateral confirmed',
+        entries: cashInEntries(amount, 'collateral_liability') }).catch(e => console.error('[ledger]', e))
       await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
       if (!meta.notified) {
         await supa.from('notifications').insert({ user_id: tx.user_id, type: 'payment', title: '✅ Collateral Paid', body: `Your GHS ${amount.toFixed(2)} collateral has been confirmed.` })
@@ -295,6 +337,16 @@ async function handleCharge(supa: any, tx: any) {
         const { data: m } = await supa.from('group_members')
           .select('collateral_balance,prepaid_balance,status').eq('id', meta.memberId).maybeSingle()
         if (!m) throw new Error('upfront member not found')
+        if (['exited','forfeit','active'].includes(m.status)) {
+          // Stale upfront: do not insert/activate mid-cycle.
+          await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+            groupId: tx.group_id, userId: tx.user_id, memo: 'Stale upfront, refund due',
+            entries: cashInEntries(amount, 'unapplied_liability') })
+          await flagFraud(supa, 'unapplied_payment', `Stale upfront ${tx.provider_reference} (member ${m.status}); refund due, spot not activated.`,
+            { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `unapplied:${tx.provider_reference}` })
+          await supa.from('transactions').update({ metadata: { ...meta, credited: true, excessAmount: amount } }).eq('id', tx.id)
+          break
+        }
         await supa.from('group_members').update({
           collateral_paid: true,
           collateral_balance: round2(Number(m.collateral_balance ?? 0) + Number(meta.collateralDue ?? 0)),
@@ -303,6 +355,13 @@ async function handleCharge(supa: any, tx: any) {
         }).eq('id', meta.memberId)
         await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
       }
+      await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+        groupId: tx.group_id, userId: tx.user_id, memo: 'Upfront confirmed',
+        entries: [
+          { account: 'paystack_cash', debit: amount },
+          { account: 'collateral_liability', credit: Number(meta.collateralDue ?? 0) },
+          { account: 'member_pot_liability', credit: round2(amount - Number(meta.collateralDue ?? 0)) },
+        ] }).catch(e => console.error('[ledger]', e))
       await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
       if (!meta.notified) {
         await notify(supa, tx.user_id, 'payment', '✅ Upfront Paid — Spot Active',
@@ -340,6 +399,9 @@ async function handleCharge(supa: any, tx: any) {
           await supa.from('group_members').update({ default_flag: false })
             .eq('user_id', tx.user_id).eq('default_flag', true)
         }
+        await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+          groupId: tx.group_id, userId: tx.user_id, memo: 'Debt repayment confirmed',
+          entries: cashInEntries(amount, 'member_pot_liability') }).catch(e => console.error('[ledger]', e))
         await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
         await notify(supa, tx.user_id, 'payment', cleared ? '✅ Debt Cleared' : '✅ Debt Repayment Recorded',
           cleared ? `Your ${ghs(amount)} repayment cleared this debt. Your standing is restored — you can join new groups again.`
@@ -366,6 +428,9 @@ async function handleCharge(supa: any, tx: any) {
             metadata: { plan, expires },
           })
         }
+        await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+          userId: tx.user_id, memo: 'Premium confirmed',
+          entries: cashInEntries(amount, 'platform_revenue') }).catch(e => console.error('[ledger]', e))
         await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
       }
       if (!meta.notified) {
@@ -378,6 +443,12 @@ async function handleCharge(supa: any, tx: any) {
       break
     }
     case 'late_fee': {
+      if (!meta.credited) {
+        await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
+          groupId: tx.group_id, userId: tx.user_id, memo: 'Late fee confirmed',
+          entries: cashInEntries(amount, 'platform_revenue') }).catch(e => console.error('[ledger]', e))
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+      }
       if (!meta.notified) {
         await supa.from('group_logs').insert({ group_id: tx.group_id, user_id: tx.user_id, type: 'late_fee', text: `Late fee GHS ${amount.toFixed(2)} paid.` })
         await supa.from('notifications').insert({ user_id: tx.user_id, type: 'payment', title: '✅ Late Fee Paid', body: `GHS ${amount.toFixed(2)} late fee recorded.` })
@@ -398,46 +469,108 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
     .eq('provider_reference', ref).maybeSingle()
   if (!tx || tx.status === 'refunded') return ok()
   if (eData.currency && eData.currency !== 'GHS') return ok()
-
-  const { data: claimed } = await supa.from('transactions')
-    .update({ status: 'refunded' }).eq('id', tx.id).in('status', ['success', 'pending', 'processing'])
-    .select('id').maybeSingle()
-  if (!claimed) return ok()
-
   const meta = tx.metadata as any ?? {}
-  const amount = round2(Number(tx.amount))
+  // Dedupe refund events; partial refunds reverse only their slice.
+  const eventId = String(eData.id ?? eData.refund_reference ?? '')
+  const seen: string[] = Array.isArray(meta.refundEventIds) ? meta.refundEventIds : []
+  if (eventId && seen.includes(eventId)) return ok()
+  const refundAmount = Number.isInteger(eData.amount)
+    ? round2(eData.amount / 100) : round2(Number(tx.amount))
+  const { slice, cumulative, fullyRefunded } = refundSlice({
+    txAmount: Number(tx.amount),
+    alreadyRefunded: Number(tx.refunded_amount ?? 0),
+    refundAmount,
+  })
+  if (slice <= 0) return ok()
+  const { data: claimed } = await supa.from('transactions')
+    .update({
+      refunded_amount: cumulative,
+      status: fullyRefunded ? 'refunded' : 'partially_refunded',
+      metadata: { ...meta, refundEventIds: eventId ? [...seen, eventId] : seen },
+    })
+    .eq('id', tx.id).eq('refunded_amount', Number(tx.refunded_amount ?? 0))
+    .in('status', ['success', 'pending', 'processing', 'partially_refunded'])
+    .select('id').maybeSingle()
+  if (!claimed) return retry() // concurrent refund event; redeliver
+
   try {
     if (tx.type === 'contribution' && meta.credited && tx.contribution_id) {
+      const appliedSlice = Math.min(slice, Number(meta.appliedAmount ?? tx.amount))
       const { data: contrib } = await supa.from('round_contributions').select('*')
         .eq('id', tx.contribution_id).maybeSingle()
-      if (contrib) {
+      if (contrib && appliedSlice > 0) {
         await supa.from('round_contributions').update({
-          amount_paid: Math.max(0, round2(Number(contrib.amount_paid) - amount)),
+          amount_paid: Math.max(0, round2(Number(contrib.amount_paid) - appliedSlice)),
+          cash_paid: Math.max(0, round2(Number(contrib.cash_paid ?? 0) - appliedSlice)),
         }).eq('id', contrib.id)
-        const { data: contribs } = await supa.from('round_contributions').select('amount_paid').eq('round_id', tx.round_id)
-        const total = round2((contribs ?? []).reduce((sum: number, c: any) => sum + Number(c.amount_paid), 0))
-        await supa.from('rounds').update({ total_collected: total }).eq('id', tx.round_id)
+        const { data: contribs } = await supa.from('round_contributions')
+          .select('cash_paid').eq('round_id', tx.round_id)
+        await supa.from('rounds').update({
+          total_collected: round2((contribs ?? []).reduce((sum: number, c: any) => sum + Number(c.cash_paid ?? 0), 0)),
+        }).eq('id', tx.round_id)
       }
-      const { data: u } = await supa.from('users')
-        .select('total_contributed,total_payments,on_time_payments').eq('id', tx.user_id).maybeSingle()
-      if (u) {
-        await supa.from('users').update({
-          total_contributed: Math.max(0, round2(Number(u.total_contributed ?? 0) - amount)),
+      if (fullyRefunded) {
+        const { data: u } = await supa.from('users')
+          .select('total_contributed,total_payments,on_time_payments').eq('id', tx.user_id).maybeSingle()
+        if (u) await supa.from('users').update({
+          total_contributed: Math.max(0, round2(Number(u.total_contributed ?? 0) - Number(tx.amount))),
           total_payments: Math.max(0, (u.total_payments ?? 0) - 1),
           on_time_payments: Math.min(Math.max(0, (u.total_payments ?? 0) - 1), u.on_time_payments ?? 0),
         }).eq('id', tx.user_id)
+        await supa.rpc('recalculate_trust_score', { p_user_id: tx.user_id })
       }
-      await supa.rpc('recalculate_trust_score', { p_user_id: tx.user_id })
-    } else if (tx.type === 'premium' && meta.credited) {
+    } else if (tx.type === 'premium' && meta.credited && fullyRefunded) {
       await supa.from('users').update({ is_premium: false, premium_plan: null, premium_expires_at: null }).eq('id', tx.user_id)
       await supa.from('group_members').update({ is_premium: false }).eq('user_id', tx.user_id)
-    } else if (tx.type === 'collateral' && meta.memberId) {
-      await supa.from('group_members').update({ collateral_paid: false }).eq('id', meta.memberId)
+    } else if (tx.type === 'collateral' && meta.memberId && meta.credited) {
+      const { data: m } = await supa.from('group_members')
+        .select('collateral_balance').eq('id', meta.memberId).maybeSingle()
+      if (m) {
+        const balance = Math.max(0, round2(Number(m.collateral_balance ?? 0) - slice))
+        await supa.from('group_members').update({
+          collateral_balance: balance, collateral_paid: balance > 0,
+        }).eq('id', meta.memberId)
+      }
+    } else if (tx.type === 'upfront' && meta.memberId && meta.credited) {
+      const ratio = Number(tx.amount) > 0 ? slice / Number(tx.amount) : 0
+      const { data: m } = await supa.from('group_members')
+        .select('collateral_balance,prepaid_balance').eq('id', meta.memberId).maybeSingle()
+      if (m) await supa.from('group_members').update({
+        collateral_balance: Math.max(0, round2(Number(m.collateral_balance ?? 0) - Number(meta.collateralDue ?? 0) * ratio)),
+        prepaid_balance: Math.max(0, round2(Number(m.prepaid_balance ?? 0) - Number(meta.firstContribution ?? 0) * ratio)),
+        ...(fullyRefunded ? { collateral_paid: false, status: 'pending_payment' } : {}),
+      }).eq('id', meta.memberId)
+    } else if (tx.type === 'debt_repayment' && meta.debtId && meta.credited) {
+      const { data: debt } = await supa.from('member_debts').select('*').eq('id', meta.debtId).maybeSingle()
+      if (debt) {
+        const repaid = Math.max(0, round2(Number(debt.repaid) - slice))
+        const outstanding = round2(Number(debt.principal) - Number(debt.seized_offset) - repaid)
+        await supa.from('member_debts').update({
+          repaid, status: outstanding > 0 ? 'open' : 'cleared',
+          cleared_at: outstanding > 0 ? null : debt.cleared_at,
+        }).eq('id', debt.id)
+        if (debt.member_id) await supa.from('group_members')
+          .update({ default_flag: outstanding > 0 }).eq('id', debt.member_id)
+      }
     }
-    await supa.from('transactions').update({ metadata: { ...meta, credited: false, refunded: true } }).eq('id', tx.id)
+    await recordLedger(supa, {
+      sourceKey: `refund:${tx.provider_reference}:${cumulative}`,
+      transactionId: tx.id, groupId: tx.group_id, userId: tx.user_id,
+      memo: `Refund processed (${fullyRefunded ? 'full' : 'partial'})`,
+      entries: [
+        { account: tx.type === 'collateral' || tx.type === 'upfront' ? 'collateral_liability'
+          : tx.type === 'premium' || tx.type === 'late_fee' ? 'platform_revenue' : 'member_pot_liability',
+          debit: slice },
+        { account: 'paystack_cash', credit: slice },
+      ],
+    }).catch(e => console.error('[ledger refund]', e))
+    await supa.from('transactions').update({
+      metadata: { ...meta, refundEventIds: eventId ? [...seen, eventId] : seen,
+        credited: fullyRefunded ? false : meta.credited, refunded: fullyRefunded },
+    }).eq('id', tx.id)
     await supa.from('notifications').insert({
       user_id: tx.user_id, type: 'payment', title: '↩️ Payment Refunded',
-      body: `Your GHS ${amount.toFixed(2)} ${tx.type} payment has been refunded and any credit reversed.`,
+      body: `GHS ${slice.toFixed(2)} of your GHS ${Number(tx.amount).toFixed(2)} ${tx.type} payment has been refunded${fullyRefunded ? ' and any credit reversed' : ' (partial refund; the rest stays applied)'}.`,
     })
   } catch (e) {
     console.error('[Paystack webhook refund reversal]', e)

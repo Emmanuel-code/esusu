@@ -1,8 +1,8 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
-import { SmsService } from '@/lib/services'
+import { SmsService, Paystack } from '@/lib/services'
 import { timingSafeEqualStr, round2 } from '@/lib/api-helpers'
-import { applyDefault, refundCollateral, flagFraud } from '@/lib/failsafe-server'
+import { applyDefault, refundCollateral, flagFraud, settlePayout, failTransfer } from '@/lib/failsafe-server'
 import { isContributionDefault } from '@/lib/failsafe'
 
 export async function GET(req: NextRequest) {
@@ -131,55 +131,48 @@ export async function GET(req: NextRequest) {
     }
   }
 
-  // ── 5. Reconcile claimed payouts (ambiguous transfer outcome) ──
-  const { data: paidRounds } = await supa.from('rounds')
-    .select('id,group_id,round_number,collector_id,groups(current_round,cycle_status)')
-    .eq('status', 'paid_out')
-  for (const round of paidRounds ?? []) {
-    const g = round.groups as any
-    if (!g || g.cycle_status !== 'active' || g.current_round !== round.round_number) continue
-    const { data: payouts } = await supa.from('transactions').select('*')
-      .eq('round_id', round.id).eq('type', 'payout')
-      .order('initiated_at', { ascending: false })
-    const success = (payouts ?? []).find((t: any) => t.status === 'success')
-    const inFlight = (payouts ?? []).some((t: any) => ['pending', 'processing'].includes(t.status))
-    if (success) {
-      const meta = success.metadata as any ?? {}
-      if (!meta.settled) {
-        const commission = round2(Number(meta.commission ?? 0))
-        if (commission > 0) {
-          const { data: existingRev } = await supa.from('platform_revenue').select('id')
-            .eq('source_group_id', round.group_id).eq('type', 'commission')
-            .eq('metadata->>roundId', round.id).maybeSingle()
-          if (!existingRev) {
-            await supa.from('platform_revenue').insert({
-              type: 'commission', amount: commission,
-              source_user_id: success.user_id, source_group_id: round.group_id, source_tx_id: success.id,
-              metadata: { roundId: round.id, roundNumber: round.round_number, grossPot: meta.grossPot, feePercent: meta.feePercent },
-            })
-          }
+  // ── 5. Reconcile transfers with Paystack (settlement machine) ──
+  // Every pending payout/withdrawal/refund older than 10 minutes is
+  // verified against Paystack: success settles, failure reopens the
+  // round / restores collateral. No collector stays stranded.
+  const tenMinAgo = new Date(Date.now() - 10 * 60 * 1000).toISOString()
+  const { data: pendingTransfers } = await supa.from('transactions').select('*')
+    .in('type', ['payout', 'withdrawal', 'refund'])
+    .in('status', ['pending', 'processing']).lt('initiated_at', tenMinAgo).limit(100)
+  for (const tx of pendingTransfers ?? []) {
+    try {
+      const remote: any = await Paystack.getTransfer(tx.provider_reference)
+      const status = String(remote?.status ?? '').toLowerCase()
+      if (status === 'success') {
+        const { data: claimed } = await supa.from('transactions')
+          .update({ status: 'success', confirmed_at: new Date().toISOString() })
+          .eq('id', tx.id).in('status', ['pending', 'processing']).select('*').maybeSingle()
+        if (claimed) {
+          if (tx.type === 'payout') await settlePayout(supa, claimed)
+          if (tx.type === 'withdrawal' && (tx.metadata as any)?.memberId)
+            await supa.from('group_members').update({ has_collected: true }).eq('id', (tx.metadata as any).memberId)
+          stats.payoutsReconciled++
         }
-        const { data: collectorUser } = await supa.from('users')
-          .select('rounds_completed,total_collected').eq('id', success.user_id).maybeSingle()
-        if (collectorUser) {
-          await supa.from('users').update({
-            rounds_completed: (collectorUser.rounds_completed ?? 0) + 1,
-            total_collected: round2(Number(collectorUser.total_collected ?? 0) + Number(success.amount)),
-          }).eq('id', success.user_id)
-        }
-        await supa.from('transactions')
-          .update({ metadata: { ...meta, settled: true } }).eq('id', success.id)
+      } else if (['failed', 'reversed', 'abandoned'].includes(status)) {
+        const { data: claimed } = await supa.from('transactions')
+          .update({ status: 'failed', failed_at: new Date().toISOString() })
+          .eq('id', tx.id).in('status', ['pending', 'processing']).select('*').maybeSingle()
+        if (claimed) { await failTransfer(supa, claimed, false); stats.roundsReopened++ }
       }
-      await supa.from('group_members').update({ has_collected: true }).eq('id', round.collector_id)
-      await supa.rpc('advance_to_next_round', { p_group_id: round.group_id })
-      stats.payoutsReconciled++
-    } else if (!inFlight && (payouts ?? []).length > 0) {
-      // Every payout attempt failed: reopen so admin can retry.
-      const { data: reopened } = await supa.from('rounds')
-        .update({ status: 'open', payout_date: null })
-        .eq('id', round.id).eq('status', 'paid_out').select('id').maybeSingle()
-      if (reopened) stats.roundsReopened++
-    }
+    } catch (e) { console.error('[CRON transfer verify]', tx.provider_reference, e) }
+  }
+  // Expire stale charge reservations (money arriving later is
+  // handled as unapplied/refund-due by the webhook, never trapped).
+  await supa.from('transactions')
+    .update({ status: 'failed', failed_at: new Date().toISOString() })
+    .eq('status', 'pending').lt('expires_at', new Date().toISOString())
+    .in('type', ['contribution', 'collateral', 'upfront', 'debt_repayment', 'late_fee', 'premium'])
+  // Release guarantors whose cycle completed clean.
+  const { data: completeForGuarantors } = await supa.from('groups')
+    .select('id').eq('cycle_status', 'complete')
+  for (const g of completeForGuarantors ?? []) {
+    await supa.from('group_guarantors').update({ status: 'released', updated_at: new Date().toISOString() })
+      .eq('group_id', g.id).in('status', ['accepted'])
   }
 
   // ── 6. Collect-and-run defaults ───────────────────────────
@@ -190,7 +183,7 @@ export async function GET(req: NextRequest) {
     .eq('status', 'open')
   for (const round of openRounds ?? []) {
     const g = round.groups as any
-    if (!g || g.cycle_status !== 'active') continue
+    if (!g || g.cycle_status !== 'active' || g.frozen) continue // frozen = death/dispute review; no automation
     const { data: contribs } = await supa.from('round_contributions')
       .select('*, member:group_members(*)')
       .eq('round_id', round.id).eq('is_exempt', false)

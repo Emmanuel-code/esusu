@@ -5,7 +5,9 @@ export const metadata = { title: 'Terms — Susu' }
 export default function TermsPage() {
   return (
     <LegalPage title="Terms of Use">
-      <p>By creating a Susu account you agree to these terms. Susu is a tool for organising rotating savings groups; it is not a bank and does not hold deposits.</p>
+      <p>By creating a Susu account you agree to these terms. eSusu is operated by Emmanuel Jimah Bakeri (Septnova) in Ghana. eSusu is not a bank and is not licensed as one.</p>
+      <H>Where the money sits (custody, plainly)</H>
+      <p>Contributions, upfront payments and collateral are paid through Paystack into eSusu&apos;s pooled Paystack balance and held there until they are paid out as a pot, refunded as collateral, or applied to a debt. That is custody of your money by the operator, pooled with other groups&apos; money — it is not a bank deposit, it earns no interest, and it is not covered by any deposit-protection scheme. Payouts are sent only from verified cash actually received, and only after Paystack confirms the transfer. Until Ghanaian regulatory advice is completed, eSusu runs as a small pilot with known groups and daily reconciliation; do not put in money you cannot afford to have delayed.</p>
       <H>How a group works</H>
       <p>Members contribute a fixed amount each round. In each round one member collects the pot — the contribution multiplied by the number of other members — and the collector does not contribute that round. Joining a group is a financial commitment to keep contributing for the whole cycle, including after you have collected.</p>
       <H>Collateral, late fees and exiting</H>

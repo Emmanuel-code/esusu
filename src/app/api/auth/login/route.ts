@@ -19,11 +19,13 @@ export async function POST(req: NextRequest) {
   const supa = createServiceSupabase()
   const { data: { user: authUser }, error: authError } = await supa.auth.signInWithPassword({ email, password })
   if (authError || !authUser) return apiErr('Invalid email or password', 401)
+  if (!authUser.email_confirmed_at)
+    return apiErr('Verify your email first: tap the confirmation link we sent, then sign in.', 403)
 
   let { data: profile } = await supa.from('users').select('*').eq('id', authUser.id).maybeSingle()
   if (!profile) {
     const { data: nu, error: nuError } = await supa.from('users')
-      .insert({ id: authUser.id, email, name: authUser.user_metadata?.name || 'User', trust_score: 80 })
+      .insert({ id: authUser.id, email, name: authUser.user_metadata?.name || 'User', trust_score: 50 })
       .select().single()
     if (nuError) return apiErr('Failed to retrieve or create profile', 500)
     profile = nu

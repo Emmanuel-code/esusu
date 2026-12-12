@@ -142,12 +142,15 @@ export function velocityExceeded(kind: keyof typeof VELOCITY, countToday: number
 const nameTokens = (s: string) =>
   s.toLowerCase().replace(/[^a-z\s]/g, ' ').split(/\s+/).filter(t => t.length > 1)
 
-/** Loose name match: share at least one name token, or one contains the other. */
+/** Name match: at least two shared tokens, or a single-token name
+ *  matching exactly. One common first name is not a match. */
 export function namesMatch(a: string | null | undefined, b: string | null | undefined): boolean {
   if (!a || !b) return false
   const ta = nameTokens(a), tb = new Set(nameTokens(b))
   if (!ta.length || !tb.size) return false
-  return ta.some(t => tb.has(t))
+  const shared = ta.filter(t => tb.has(t)).length
+  if (Math.min(ta.length, tb.size) === 1) return shared === 1
+  return shared >= 2
 }
 
 export interface GroupRulesInput {
@@ -316,7 +319,7 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     body: [
       'First talk to your group admin — every payment, seizure, guarantor charge and payout is in the group activity log with amounts and references.',
       'If that fails, contact support from the Support page with your group name, your account phone number and the payment reference. Keep screenshots of any mobile money confirmation.',
-      'eSusu is a tool for organising susu groups; it is not a bank and does not hold deposits. Members are responsible for who they admit to their group — only invite people you trust.',
+      'eSusu is not a bank. Contributions and collateral are paid into eSusu\'s pooled Paystack balance and held there until payout or refund — that is custody, so only join groups and amounts you trust, and read the Terms for who operates eSusu and its current pilot limits. Members are responsible for who they admit to their group.',
     ],
   },
   {
@@ -326,3 +329,65 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     ],
   },
 ]
+
+// ── P0 money-leak pure rules (unit-tested) ─────────────────
+/** Payout may only draw on verified cash, never manual marks. */
+export function payoutFromCash(o: {
+  cashCollected: number; alreadyWithdrawn: number; commission: number
+}): number {
+  return round2(o.cashCollected - o.alreadyWithdrawn - o.commission)
+}
+/** Commission is on cash actually collected, not the gross pot. */
+export function commissionOnCash(cashCollected: number, feePercent: number, premium: boolean): number {
+  if (premium) return 0
+  const pct = Number.isFinite(feePercent) && feePercent >= 0 && feePercent <= 10 ? feePercent : 2
+  return round2(Math.max(0, cashCollected) * pct / 100)
+}
+/** A new charge may not exceed what is still owed after counting
+ *  live (unexpired) pending reservations for the same obligation. */
+export function reservationFits(amount: number, remaining: number, livePendingTotal: number): boolean {
+  return round2(amount + livePendingTotal) <= round2(remaining) + 0.001
+}
+/** Partial refund: reverse only the refunded slice, cumulatively. */
+export function refundSlice(o: {
+  txAmount: number; alreadyRefunded: number; refundAmount: number
+}): { slice: number; cumulative: number; fullyRefunded: boolean } {
+  const slice = round2(Math.max(0, Math.min(o.refundAmount, o.txAmount - o.alreadyRefunded)))
+  const cumulative = round2(o.alreadyRefunded + slice)
+  return { slice, cumulative, fullyRefunded: cumulative >= round2(o.txAmount) - 0.001 }
+}
+/** Exit debt: every round still owed after collecting (incl. an
+ *  unpaid current round), not just rounds after the current one. */
+export function exitDebt(o: {
+  hasCollected: boolean; memberCount: number; currentRound: number
+  amount: number; currentRoundUnpaid?: number; lateFee?: number
+}): number {
+  if (!o.hasCollected) return 0
+  const future = Math.max(0, o.memberCount - o.currentRound) * o.amount
+  return round2(future + Math.max(0, o.currentRoundUnpaid ?? 0) + Math.max(0, o.lateFee ?? 0))
+}
+export const GUARANTOR_MAX_LIVE = 2
+export const GUARANTOR_AGGREGATE_CAP = 5000 // GH₵ across all groups
+/** Guarantor must be proven (not merely trust-seeded), verified,
+ *  debt-free, within live/aggregate caps, and not reciprocal. */
+export function guarantorEligible(o: {
+  profile: TrustProfile; defaultFlag?: boolean; openDebt: number
+  liveGuarantees: number; aggregateExposure: number; newCap: number
+  reciprocal: boolean
+}): string | null {
+  if (o.profile.verificationStatus !== 'verified') return 'Guarantor must have a verified ID'
+  if (!isProven(o.profile)) return 'Guarantor needs a proven record (a finished cycle or 6+ payments). A new account cannot guarantee, however high its starting trust score.'
+  if (o.defaultFlag || o.openDebt > 0) return 'Guarantor has an open debt/default and cannot guarantee'
+  if (o.reciprocal) return 'Reciprocal guarantees are not allowed: this member is already guaranteed by the collector'
+  if (o.liveGuarantees >= GUARANTOR_MAX_LIVE) return `Guarantor already covers ${GUARANTOR_MAX_LIVE} live guarantees`
+  if (round2(o.aggregateExposure + o.newCap) > GUARANTOR_AGGREGATE_CAP)
+    return `Guarantor aggregate exposure would exceed the GH₵${GUARANTOR_AGGREGATE_CAP} platform cap`
+  return null
+}
+export function validSupportEmail(v: string | null | undefined): string | null {
+  if (!v) return null
+  const e = v.trim().toLowerCase()
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e)) return null
+  if (e.endsWith('@example.com') || e.includes('example.')) return null
+  return e
+}

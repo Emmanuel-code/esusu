@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, round2 } from '@/lib/api-helpers'
 import { applyDefault, refundCollateral, audit, flagFraud, notify } from '@/lib/failsafe-server'
-import { ghs } from '@/lib/failsafe'
+import { ghs, exitDebt } from '@/lib/failsafe'
 
 const schema = z.object({
   memberId: z.string().uuid(),
@@ -26,19 +26,44 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (!isAdmin && !isSelf) return apiErr('Not authorized', 403)
   if (['exited', 'forfeit'].includes(member.status)) return apiErr('Member has already exited', 400)
 
-  // Debt: rounds still to run AFTER the current one × contribution,
-  // only when the member already collected their pot.
+  // Collected = pot OR early withdrawal, including a transfer still
+  // pending. (Early-withdraw -> exit used to leave zero debt.)
+  const { data: drawTxs } = await supa.from('transactions').select('id')
+    .eq('user_id', member.user_id).eq('group_id', params.id)
+    .in('type', ['withdrawal', 'payout'])
+    .in('status', ['pending', 'processing', 'success']).limit(1)
+  const hasCollected = member.has_collected === true || (drawTxs?.length ?? 0) > 0
+  if (hasCollected && !member.has_collected)
+    await supa.from('group_members').update({ has_collected: true }).eq('id', memberId)
+  // A live guarantor cannot exit and take their collateral with them.
+  const { data: liveGuarantee } = await supa.from('group_guarantors').select('id')
+    .eq('guarantor_member_id', memberId).in('status', ['accepted', 'charged']).limit(1)
+  if ((liveGuarantee?.length ?? 0) > 0 && g.cycle_status === 'active')
+    return apiErr('You are guaranteeing a member in this group. You cannot exit until that guarantee is released (cycle end or support review).', 409)
+
   let debt = 0
-  if (member.has_collected && g.cycle_status === 'active') {
+  if (hasCollected && g.cycle_status === 'active') {
     const { count: activeCount } = await supa.from('group_members')
       .select('id', { count: 'exact', head: true })
       .eq('group_id', params.id).eq('status', 'active').eq('waitlist', false)
-    const roundsAfterCurrent = Math.max(0, (activeCount ?? 0) - g.current_round)
-    debt = round2(roundsAfterCurrent * Number(g.amount))
+    const { data: round } = await supa.from('rounds').select('id')
+      .eq('group_id', params.id).eq('round_number', g.current_round).maybeSingle()
+    let currentUnpaid = 0, lateFee = 0
+    if (round) {
+      const { data: contrib } = await supa.from('round_contributions').select('*')
+        .eq('round_id', round.id).eq('member_id', memberId).maybeSingle()
+      if (contrib && !contrib.is_exempt) {
+        currentUnpaid = Math.max(0, round2(Number(contrib.amount_due) - Number(contrib.amount_paid)))
+        lateFee = Number(contrib.late_fee_applied ?? 0)
+      }
+    }
+    debt = exitDebt({ hasCollected, memberCount: activeCount ?? 0,
+      currentRound: g.current_round, amount: Number(g.amount),
+      currentRoundUnpaid: currentUnpaid, lateFee })
   }
 
   const { error } = await supa.from('group_members').update({
-    status: member.has_collected ? 'forfeit' : 'exited',
+    status: hasCollected ? 'forfeit' : 'exited',
     exited_at: new Date().toISOString(),
     exit_reason: reason ?? null,
   }).eq('id', memberId).eq('group_id', params.id)
@@ -47,7 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   // Fail-safe: seize collateral against exit debt, charge guarantor,
   // record the rest. Idempotent per member exit.
   let seized = 0, guarantorCharged = 0, outstanding = debt
-  if (member.has_collected && debt > 0) {
+  if (hasCollected && debt > 0) {
     const res = await applyDefault(supa, {
       group: g, member, owed: debt, kind: 'exit',
       reason: `Exited after collecting${reason ? `: ${reason}` : ''}`,
@@ -95,7 +120,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       .eq('status', 'waitlist').order('joined_at', { ascending: true }).limit(1).maybeSingle()
     if (waiter) {
       await supa.from('group_members')
-        .update({ status: g.pay_before_join ? 'pending_payment' : 'active', position: member.position, waitlist: false }).eq('id', waiter.id)
+        .update({ status: g.pay_before_join ? 'pending_payment' : 'active', position: member.position, waitlist: false, collateral_paid: Number(waiter.collateral_balance ?? 0) >= Number(waiter.collateral_due ?? g.collateral ?? 0) && (Number(waiter.collateral_due ?? g.collateral ?? 0) === 0 || waiter.collateral_paid) }).eq('id', waiter.id)
       promoted = waiter.id
       await supa.from('group_logs').insert({
         group_id: params.id, user_id: null, type: 'waitlist',

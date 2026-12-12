@@ -230,7 +230,7 @@ function MyGroupsSec({groups,userId}:any) {
 
 function AccountSec() {
   const logout=useLogout()
-  const supportEmail=process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+  const supportEmail=/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(process.env.NEXT_PUBLIC_SUPPORT_EMAIL??'')&&!(process.env.NEXT_PUBLIC_SUPPORT_EMAIL??'').includes('example.')?process.env.NEXT_PUBLIC_SUPPORT_EMAIL:undefined
   return <div style={{maxWidth:520}}>
     <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:18}}>Account &amp; Support</h2>
     <div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:14,padding:20,marginBottom:14}}>

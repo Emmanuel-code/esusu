@@ -83,7 +83,7 @@ export function useVerifyOtp() {
   return useMutation({
     mutationFn: ({ phone, cc, code }: { phone: string; cc: string; code: string }) => authApi.verifyOtp(phone, cc, code),
     onSuccess: (res) => {
-      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (res.data?.accessToken) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }

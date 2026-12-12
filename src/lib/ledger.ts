@@ -1,0 +1,48 @@
+// Double-entry ledger writes. Balanced debit/credit pairs under a
+// unique source_key; replays insert nothing (unique index).
+import { round2 } from '@/lib/api-helpers'
+
+type Supa = any
+export interface LedgerEntry { account: string; debit?: number; credit?: number }
+
+export async function recordLedger(supa: Supa, o: {
+  sourceKey: string
+  transactionId?: string | null
+  groupId?: string | null
+  userId?: string | null
+  memo?: string
+  entries: LedgerEntry[]
+}): Promise<void> {
+  const rows = o.entries
+    .map(e => ({
+      transaction_id: o.transactionId ?? null,
+      group_id: o.groupId ?? null,
+      user_id: o.userId ?? null,
+      account: e.account,
+      debit: round2(e.debit ?? 0),
+      credit: round2(e.credit ?? 0),
+      currency: 'GHS',
+      source_key: o.sourceKey,
+      memo: o.memo ?? null,
+    }))
+    .filter(r => r.debit > 0 || r.credit > 0)
+  if (!rows.length) return
+  const debits = round2(rows.reduce((s, r) => s + r.debit, 0))
+  const credits = round2(rows.reduce((s, r) => s + r.credit, 0))
+  if (Math.abs(debits - credits) > 0.001)
+    throw new Error(`Unbalanced ledger ${o.sourceKey}: Dr ${debits} Cr ${credits}`)
+  const { error } = await supa.from('ledger_entries')
+    .upsert(rows, { onConflict: 'source_key,account', ignoreDuplicates: true })
+  if (error) throw error
+}
+
+/** Cash in from a member: Dr paystack_cash, Cr member liability. */
+export const cashInEntries = (amount: number, liability: string): LedgerEntry[] => [
+  { account: 'paystack_cash', debit: amount },
+  { account: liability, credit: amount },
+]
+/** Cash out to a member: Dr liability, Cr paystack_cash. */
+export const cashOutEntries = (amount: number, liability: string): LedgerEntry[] => [
+  { account: liability, debit: amount },
+  { account: 'paystack_cash', credit: amount },
+]

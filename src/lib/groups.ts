@@ -21,6 +21,10 @@ export function presentGroup(raw: any, userId: string): Record<string, unknown> 
   const isAdmin = g.createdBy === userId
   if (!isAdmin) {
     delete g.inviteCode
+    g.debts = (g.debts ?? []).filter((d: any) => d.userId === userId)
+    g.guarantors = (g.guarantors ?? []).map((gr: any) =>
+      gr.guarantorUserId === userId || (g.members ?? []).some((m: any) => m.id === gr.memberId && m.userId === userId)
+        ? gr : { ...gr, capAmount: undefined, chargedAmount: undefined })
     g.members = (g.members ?? []).map((m: any) => {
       if (m.user && m.userId !== userId) {
         const { phone, ...rest } = m.user

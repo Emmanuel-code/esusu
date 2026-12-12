@@ -2,7 +2,7 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, isPremiumActive } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
-import { collectorGate, payoutHoldCheck, audit } from '@/lib/failsafe-server'
+import { collectorGate, payoutHoldCheck, audit, claimRoundLock } from '@/lib/failsafe-server'
 import { velocityExceeded, ghs } from '@/lib/failsafe'
 
 const schema = z.object({
@@ -17,10 +17,11 @@ const schema = z.object({
 async function availableFor(supa: any, roundId: string, collectorMemberId: string): Promise<number> {
   // Collected = what non-exempt members actually paid this round.
   const { data: contribs } = await supa.from('round_contributions')
-    .select('amount_paid,is_exempt,member_id').eq('round_id', roundId)
+    .select('cash_paid,is_exempt,member_id').eq('round_id', roundId)
+  // Verified cash only — manual marks never fund a withdrawal.
   const collected = round2((contribs ?? [])
     .filter((c: any) => !c.is_exempt && c.member_id !== collectorMemberId)
-    .reduce((s: number, c: any) => s + Number(c.amount_paid), 0))
+    .reduce((s: number, c: any) => s + Number(c.cash_paid ?? 0), 0))
   // Reserve BOTH pending and successful withdrawals/payouts so two
   // concurrent requests cannot draw the same money twice.
   const { data: txs } = await supa.from('transactions').select('amount')
@@ -90,6 +91,9 @@ export async function POST(req: NextRequest) {
   const netAmount = round2(amount - fee)
   if (netAmount <= 0) return apiErr('Amount too small after the early-withdrawal fee', 400)
 
+  if (group.frozen) return apiErr(`Group is frozen: ${group.frozen_reason ?? 'support review'}. No withdrawal until resolved.`, 409)
+  const lock = await claimRoundLock(supa, roundId)
+  if (lock === null) return apiErr('Round is being paid out or changed. Try again in a moment.', 409)
   const available = await availableFor(supa, roundId, member.id)
   if (amount > available) return apiErr(`Only GHS ${Math.max(0, available).toFixed(2)} available right now`, 400)
 
@@ -112,11 +116,15 @@ export async function POST(req: NextRequest) {
   }
 
   try {
+    const balance = await Paystack.getBalance()
+    if (balance < netAmount) throw new PaystackError('Platform balance does not cover this withdrawal. Held, not sent — contact support.', { ambiguous: false })
     const recipientCode = await ensureTransferRecipient(supa, pm, user?.name ?? 'Susu Member')
     await Paystack.initiateTransfer({
       amount: netAmount, recipient: recipientCode,
       reason: note ?? `Susu early withdrawal Round ${round.round_number}`, reference,
     })
+    // Early withdrawal = collected. Exit/default debt now applies.
+    await supa.from('group_members').update({ has_collected: true }).eq('id', member.id)
     if (fee > 0) {
       await supa.from('platform_revenue').insert({
         type: 'commission', amount: fee, source_user_id: auth.userId,

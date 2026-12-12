@@ -49,8 +49,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (received > remaining) return apiErr(`Only GHS ${remaining.toFixed(2)} remains due`, 400)
   const newPaid = round2(alreadyPaid + received)
 
+  // Manual mark = cash paid OUTSIDE eSusu (e.g. cash to admin). It
+  // satisfies the obligation on paper but is NOT verified platform
+  // cash and can never fund a Paystack payout (cash_paid unchanged).
   const { error } = await supa.from('round_contributions')
-    .update({ amount_paid: newPaid, paid_at: new Date().toISOString() }).eq('id', contrib.id)
+    .update({ amount_paid: newPaid, manual_paid: round2(Number(contrib.manual_paid ?? 0) + received),
+      paid_at: new Date().toISOString() }).eq('id', contrib.id)
   if (error) return apiErr('Failed to mark paid', 500)
 
   const { data: contribs } = await supa.from('round_contributions').select('amount_paid').eq('round_id', round.id)
@@ -59,12 +63,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
 
   await supa.from('group_logs').insert({
     group_id: params.id, user_id: auth.userId, type: 'contribution',
-    text: `Admin marked ${(member.users as any)?.name ?? 'member'} as paid GHS ${received.toFixed(2)} for Round ${group.current_round} (total GHS ${newPaid.toFixed(2)} of GHS ${due.toFixed(2)}).`,
+    text: `Admin marked ${(member.users as any)?.name ?? 'member'} as paid GHS ${received.toFixed(2)} OUTSIDE eSusu for Round ${group.current_round} (manual, not platform cash — it does not fund the payout).`,
   })
   await audit(supa, auth.userId, 'mark_paid', {
     targetType: 'group_member', targetId: memberId, groupId: params.id,
     detail: { received, amountPaid: newPaid, amountDue: due },
   })
   await supa.rpc('recalculate_trust_score', { p_user_id: member.user_id })
-  return apiOk({ marked: true, amountPaid: newPaid, amountDue: due, received })
+  return apiOk({ marked: true, amountPaid: newPaid, amountDue: due, received, manual: true, warning: 'Manual marks do not fund the Paystack payout. The collector can only be paid from verified cash paid into eSusu.' })
 }

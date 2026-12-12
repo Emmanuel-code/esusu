@@ -3,7 +3,7 @@ import { randomInt } from 'crypto'
 import { z } from 'zod'
 import { apiOk, apiErr, rateLimit, clientIp } from '@/lib/api-helpers'
 import { createServiceSupabase } from '@/lib/supabase/service'
-import { AfricasTalking } from '@/lib/services'
+import { Arkesel } from '@/lib/services'
 import { normalizePhone } from '@/lib/phone'
 import { invalidateOtps } from '@/lib/otp'
 import bcrypt from 'bcryptjs'
@@ -40,7 +40,7 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    await AfricasTalking.sendSms(full, `Your Susu verification code is: ${otp}. It expires in 10 minutes.`)
+    await Arkesel.sendSms(full, `Your Susu verification code is: ${otp}. It expires in 10 minutes.`)
   } catch (err) {
     console.error('[OTP] AT error:', err)
     await invalidateOtps(supa, full)

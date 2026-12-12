@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, PREMIUM_PRICES } from '@/lib/api-helpers'
 import { Paystack, PaystackError, MOMO_CHARGE_CODES } from '@/lib/services'
 import { normalizeAnyPhone, toGhanaLocalAccount } from '@/lib/phone'
+import { reservationFits } from '@/lib/failsafe'
 
 const uuid = z.string().uuid()
 const schema = z.object({
@@ -85,6 +86,7 @@ export async function POST(req: NextRequest) {
     amount = clientAmount ?? outstanding
     if (amount > outstanding) return apiErr(`Only GHS ${outstanding.toFixed(2)} of this debt remains`, 400)
     txGroupId = debt.group_id
+    serverMeta.obligationCap = outstanding
     serverMeta.debtId = debt.id
     serverMeta.memberId = debt.member_id
   } else if (type === 'premium') {
@@ -117,10 +119,12 @@ export async function POST(req: NextRequest) {
         if (!group.pay_before_join) return apiErr('This group does not use pay-before-join', 400)
         if (member.status !== 'pending_payment') return apiErr('Upfront already paid — your spot is active', 400)
         amount = round2(due + Number(group.amount))
+        serverMeta.obligationCap = amount
         serverMeta.collateralDue = due
         serverMeta.firstContribution = round2(Number(group.amount))
       } else {
         amount = due
+        serverMeta.obligationCap = amount
         if (amount <= 0) return apiErr('This group requires no collateral', 400)
       }
     } else {
@@ -147,6 +151,7 @@ export async function POST(req: NextRequest) {
         const remaining = round2(Number(contrib.amount_due) - Number(contrib.amount_paid))
         if (remaining <= 0) return apiErr('Contribution already paid in full', 400)
         amount = clientAmount ?? remaining
+        serverMeta.obligationCap = remaining
         if (amount > remaining) return apiErr(`Only GHS ${remaining.toFixed(2)} remains due`, 400)
       } else {
         const applied = round2(Number(contrib.late_fee_applied ?? 0))
@@ -157,12 +162,34 @@ export async function POST(req: NextRequest) {
         const outstanding = round2(applied - alreadyPaid)
         if (outstanding <= 0) return apiErr('Late fee already paid', 400)
         amount = clientAmount ?? outstanding
+        serverMeta.obligationCap = outstanding
         if (amount > outstanding) return apiErr(`Only GHS ${outstanding.toFixed(2)} late fee outstanding`, 400)
       }
     }
   }
 
   if (!(amount > 0)) return apiErr('Invalid amount', 400)
+
+  // Pending charges reserve their amount: many full-amount pendings
+  // can no longer all be paid into the same obligation.
+  if (type !== 'premium') {
+    let q = supa.from('transactions').select('amount,expires_at')
+      .eq('user_id', auth.userId).eq('type', type).eq('status', 'pending')
+    if (txContributionId) q = q.eq('contribution_id', txContributionId)
+    else if (serverMeta.debtId) q = q.eq('metadata->>debtId', String(serverMeta.debtId))
+    else if (serverMeta.memberId) q = q.eq('metadata->>memberId', String(serverMeta.memberId))
+    const { data: pendings } = await q
+    const now = Date.now()
+    const livePending = round2((pendings ?? [])
+      .filter((t: any) => !t.expires_at || new Date(t.expires_at).getTime() > now)
+      .reduce((sum: number, t: any) => sum + Number(t.amount), 0))
+    // Cap = full obligation for fixed-amount types; for installment
+    // types amount was already capped at remaining, so reserve-check
+    // against amount+remaining headroom via stored cap if present.
+    const cap = Number(serverMeta.obligationCap ?? amount)
+    if (!reservationFits(amount, cap, livePending))
+      return apiErr(`A payment of GHS ${livePending.toFixed(2)} for this is already pending. Finish or wait for it to expire (2 hours) before paying again — do not pay twice.`, 409)
+  }
   const reference = genRef('PAY')
   const { data: tx, error: txErr } = await supa.from('transactions').insert({
     user_id: auth.userId, group_id: txGroupId, round_id: txRoundId,
@@ -170,7 +197,7 @@ export async function POST(req: NextRequest) {
     amount, currency: 'GHS',
     provider: pm ? pm.provider : newMethod?.provider ?? 'paystack',
     provider_reference: reference, description: note ?? `Susu ${type}`, note: note ?? null,
-    metadata: serverMeta,
+    metadata: serverMeta, expires_at: new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString(),
   }).select().single()
   if (txErr || !tx) return apiErr('Failed to create transaction', 500)
 

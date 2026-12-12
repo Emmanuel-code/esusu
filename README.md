@@ -14,10 +14,10 @@ collected. Money moves through Paystack (mobile money, GHS).
 | Frontend | Next.js 14 App Router, React 18, TypeScript |
 | State | Zustand + TanStack React Query |
 | Database | Supabase (Postgres + Storage), RLS hardened in migration 007 |
-| Auth | Phone OTP via Africa's Talking SMS, email/password, Google OAuth (Supabase). App JWTs (HS256) expire after **7 days**; Supabase tokens are also accepted by the API |
+| Auth | Phone OTP via Arkesel SMS, email/password, Google OAuth (Supabase). App JWTs (HS256) expire after **7 days**; Supabase tokens are also accepted by the API |
 | Payments | Paystack initialize + HMAC-verified webhooks + transfers |
 | ID Verify | **Manual admin review** (upload → admin approves/rejects). Smile Identity is not integrated; its webhook returns 503 unless `SMILE_WEBHOOK_SECRET` is configured |
-| SMS | Africa's Talking (live username required in production; sandbox is refused) |
+| SMS | Arkesel (live username required in production; sandbox is refused) |
 | AI | Claude advisor, **Premium only** (model via `ANTHROPIC_MODEL`) |
 | Deploy | Vercel (daily cron via `vercel.json`) |
 
@@ -29,7 +29,7 @@ collected. Money moves through Paystack (mobile money, GHS).
 cp .env.example .env.local   # fill in every required variable
 npm install
 npx supabase start           # local Supabase
-npx supabase db push         # migrations 001–007
+npx supabase db push         # migrations 001–009 (009 = P0 money-leak fixes; required)
 npm run db:seed              # local only — refuses non-localhost URLs
 npm run dev                  # http://localhost:3000
 ```
@@ -43,7 +43,7 @@ See `.env.example` for the full list. Key ones:
 - `JWT_SECRET` — at least 32 random characters (shorter = auth fails closed)
 - `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` + `SUPABASE_SERVICE_ROLE_KEY` (server-only)
 - `PAYSTACK_SECRET_KEY` + `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`
-- `AFRICAS_TALKING_USERNAME` + `AFRICAS_TALKING_API_KEY`
+- `ARKESEL_API_KEY` + `ARKESEL_SENDER_ID=ESUSU` (Arkesel SMS for OTP/reminders; register the sender ID in the Arkesel dashboard, top up by MoMo)
 - `ANTHROPIC_API_KEY` (Premium AI advisor)
 - `CRON_SECRET` — required; `/api/cron/daily` fails closed when unset
 - `SMILE_WEBHOOK_SECRET` — optional; leave unset for manual ID review
@@ -60,20 +60,23 @@ See `.env.example` for the full list. Key ones:
    types beyond `contribution | collateral | late_fee | premium`.
    Premium is **GH₵49/month or GH₵399/year**, priced server-side.
 4. **Payout** — completing a round transfers
-   `collected − already withdrawn − commission` to the collector's
-   default MoMo method. Commission is 2% of the gross pot, **0% for
-   Premium collectors**. No payment method or insufficient collected
-   funds → the round stays open.
+   `verified cash collected − already withdrawn − commission` to the
+   collector's default MoMo method. Manual mark-paid money (paid
+   outside eSusu) never funds a payout. Commission is 2% of cash
+   collected, **0% for Premium**. Short pots need explicit admin
+   confirmation. The round advances only when Paystack confirms the
+   transfer; failure reopens it. Platform balance is checked first.
 5. **Premium early withdrawal** — Premium members may draw only from
    what others have already paid in; pending withdrawals reserve funds.
 6. **Auto-start** — a group activates when all slots fill and all
-   collateral is confirmed (collateral of GH₵0 counts as paid).
+   each member's collateral floor due is actually held (admin-set GH₵0 does not waive the floor for new/unproven members).
    Due dates follow the group frequency (daily/weekly/biweekly/monthly).
 7. **No new members mid-cycle** — joins, invites and waitlist
    promotions only happen while the group is `filling`. Invited users
    are never force-enrolled; they accept via the join flow.
-8. **Exit / forfeit debt** — exiting after collecting records
-   debt = rounds remaining after the current round × contribution.
+8. **Exit / forfeit debt** — exiting after collecting (pot or early
+   withdrawal, even pending) records debt for every round still owed
+   including an unpaid current round and late fees.
    Exiting before collecting leaves any collateral refund **pending**
    admin processing (it is not paid automatically).
 9. **Late fees** — applied once after the grace period, cleared when
@@ -88,7 +91,7 @@ See `.env.example` for the full list. Key ones:
 
 | Method | Route | Description |
 |---|---|---|
-| POST | `/api/auth/send-otp` | Send OTP via Africa's Talking SMS |
+| POST | `/api/auth/send-otp` | Send OTP via Arkesel SMS |
 | POST | `/api/auth/verify-otp` | Verify OTP (5-attempt lockout) + issue 7-day JWT |
 | POST | `/api/auth/login` / `/api/auth/signup` | Email auth + 7-day JWT |
 | POST | `/api/auth/link-phone` | OTP-verified phone link/change |

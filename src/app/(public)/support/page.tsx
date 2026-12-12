@@ -1,22 +1,26 @@
 import { LegalPage, H } from '../legal'
+import SupportForm from './SupportForm'
+import { validSupportEmail } from '@/lib/failsafe'
 
 export const metadata = { title: 'Support — Susu' }
 
 export default function SupportPage() {
-  const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+  const supportEmail = validSupportEmail(process.env.NEXT_PUBLIC_SUPPORT_EMAIL)
   return (
     <LegalPage title="Support">
-      {supportEmail ? (
-        <p>Email us at <a href={`mailto:${supportEmail}`} style={{ color: '#00c9a7', fontWeight: 700 }}>{supportEmail}</a>. Include your group name, the phone number on your account, and any payment reference — that is what we need to trace a payment.</p>
-      ) : (
-        <p>A support channel is not configured yet, so there is no support email or chat to contact right now. We would rather say that plainly than publish an address nobody reads.</p>
+      <p>Send a case below — it is recorded for review even if no support email is configured. Include your group name, the phone number on your account, and any payment reference.</p>
+      <SupportForm />
+      {supportEmail && (
+        <p style={{ marginTop: 16 }}>You can also email <a href={`mailto:${supportEmail}`} style={{ color: '#00c9a7', fontWeight: 700 }}>{supportEmail}</a>.</p>
       )}
+      <H>Death, incapacity or a serious dispute</H>
+      <p>Use the form above with that case type. If you are signed in and name your group, the group is frozen while support reviews: no payout, seizure or guarantor charge runs against a deceased or incapacitated member in the meantime. Tell us the member&apos;s name, your relationship, and how to reach the family. Collateral and any pot due are handled with the named beneficiary or family after identity checks — never automatically to whoever asks first.</p>
       <H>Payment taken but not showing?</H>
-      <p>Do not pay again. Keep the payment reference shown in the app and check your group again after a few minutes — confirmed Paystack payments are applied automatically. If it still does not show, {supportEmail ? 'email support with the reference.' : 'give the reference to your group admin so it can be traced once support opens.'}</p>
+      <p>Do not pay again. Keep the payment reference shown in the app and check your group again after a few minutes — confirmed Paystack payments are applied automatically. If it still does not show, send a support case above with the reference.</p>
       <H>Group problems</H>
       <p>For missed contributions, position questions or removing a member, your group admin is the first contact — they control invites and exits in the app.</p>
       <H>Account, data and deletion</H>
-      <p>Self-service data export and account deletion are not available in the app yet. {supportEmail ? 'Email support to request either.' : 'Once a support channel is configured, these requests will be handled through it.'} Group financial records may need to be retained for other members.</p>
+      <p>Self-service data export and account deletion are not available in the app yet. Send a support case above (type: My data / deletion) to request either. Group financial records may need to be retained for other members.</p>
       <H>Forgot your password?</H>
       <p>Use “Forgot password?” on the sign-in screen to get a reset link by email. Phone sign-in uses an SMS code instead.</p>
     </LegalPage>

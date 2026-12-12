@@ -28,7 +28,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (position === null) return apiErr('Group is full', 400)
 
   const { error } = await supa.from('group_members')
-    .update({ status: group.pay_before_join ? 'pending_payment' : 'active', waitlist: false, position, collateral_paid: member.collateral_paid || Number(group.collateral) === 0 })
+    .update({ status: group.pay_before_join ? 'pending_payment' : 'active', waitlist: false, position, collateral_paid: Number(member.collateral_balance ?? 0) >= Number(member.collateral_due ?? group.collateral ?? 0) && (Number(member.collateral_due ?? group.collateral ?? 0) === 0 || member.collateral_paid) })
     .eq('id', member.id).eq('group_id', params.id)
   if (error) return apiErr('Failed to promote member', 500)
 

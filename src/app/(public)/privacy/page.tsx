@@ -3,7 +3,7 @@ import { LegalPage, H } from '../legal'
 export const metadata = { title: 'Privacy — Susu' }
 
 export default function PrivacyPage() {
-  const supportEmail = process.env.NEXT_PUBLIC_SUPPORT_EMAIL
+  const supportEmail = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? '') && !(process.env.NEXT_PUBLIC_SUPPORT_EMAIL ?? '').includes('example.') ? process.env.NEXT_PUBLIC_SUPPORT_EMAIL : undefined
   return (
     <LegalPage title="Privacy Policy">
       <p>Susu helps groups in Ghana run rotating savings (susu) together. This policy explains what data the app collects and who processes it.</p>

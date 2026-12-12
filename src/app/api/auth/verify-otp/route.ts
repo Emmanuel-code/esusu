@@ -37,7 +37,7 @@ export async function POST(req: NextRequest) {
   if (!profile) {
     // Trigger may lag or not exist; create the profile ourselves.
     const { data: created } = await supa.from('users')
-      .insert({ id: authUser.id, phone: full, country_code: countryCode, trust_score: 80 })
+      .insert({ id: authUser.id, phone: full, country_code: countryCode, trust_score: 50 })
       .select().maybeSingle()
     profile = created
     if (!profile) {

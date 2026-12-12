@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, rateLimit } from '@/lib/api-helpers'
-import { AfricasTalking } from '@/lib/services'
+import { Arkesel } from '@/lib/services'
 import { normalizeAnyPhone } from '@/lib/phone'
 
 // NOTE: no isPremium — premium comes from the invitee's own account,
@@ -72,7 +72,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     })
   } else if (phone) {
     if (await rateLimit(`invite-sms:${auth.userId}`, 20, 60 * 60 * 1000, { failClosed: true })) {
-      AfricasTalking.sendSms(
+      Arkesel.sendSms(
         phone,
         `Hi ${name.split(' ')[0]}, you've been invited to "${group.name}" Susu group. Join here: ${joinUrl}`,
       ).catch(err => console.error('[invite SMS]', err))

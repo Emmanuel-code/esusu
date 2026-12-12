@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth } from '@/lib/api-helpers'
-import { guarantorCap, ghs, isProven } from '@/lib/failsafe'
+import { guarantorCap, ghs, guarantorEligible } from '@/lib/failsafe'
 import { notify, groupLog, audit, openDebtTotal } from '@/lib/failsafe-server'
 
 const schema = z.object({
@@ -41,13 +41,37 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (guarantor.position === collector.position)
     return apiErr('Guarantor cannot be in the same payout slot', 400)
   const gu = guarantor.users as any
-  if (gu?.verification_status !== 'verified')
-    return apiErr('Guarantor must have a verified ID', 400)
-  if (!isProven({ trustScore: gu?.trust_score, totalPayments: gu?.total_payments, roundsCompleted: gu?.rounds_completed })
-      && (gu?.trust_score ?? 0) < 65)
-    return apiErr('Guarantor needs a proven record or trust score of 65+', 400)
-  if (guarantor.default_flag || (await openDebtTotal(supa, guarantor.user_id)) > 0)
-    return apiErr('Guarantor has an open debt/default and cannot guarantee', 400)
+  const capPreview = guarantorCap(Number(group.amount), collector.position, actives.length)
+  const { data: liveGuarantees } = await supa.from('group_guarantors')
+    .select('cap_amount,charged_amount,member_id,group_id')
+    .eq('guarantor_user_id', guarantor.user_id).in('status', ['pending', 'accepted', 'charged'])
+  const { data: reciprocal } = await supa.from('group_guarantors').select('id')
+    .eq('guarantor_user_id', collector.user_id)
+    .in('status', ['pending', 'accepted', 'charged']).limit(1)
+  // Reciprocal = collector guarantees the would-be guarantor (any group).
+  let isReciprocal = false
+  if ((reciprocal?.length ?? 0) > 0) {
+    const { data: recRows } = await supa.from('group_guarantors')
+      .select('member_id').eq('guarantor_user_id', collector.user_id)
+      .in('status', ['pending', 'accepted', 'charged'])
+    const memberIds = (recRows ?? []).map((r: any) => r.member_id)
+    if (memberIds.length) {
+      const { data: recMembers } = await supa.from('group_members')
+        .select('id').in('id', memberIds).eq('user_id', guarantor.user_id)
+      isReciprocal = (recMembers?.length ?? 0) > 0
+    }
+  }
+  const ineligible = guarantorEligible({
+    profile: { trustScore: gu?.trust_score, totalPayments: gu?.total_payments,
+      roundsCompleted: gu?.rounds_completed, verificationStatus: gu?.verification_status },
+    defaultFlag: guarantor.default_flag,
+    openDebt: await openDebtTotal(supa, guarantor.user_id),
+    liveGuarantees: liveGuarantees?.length ?? 0,
+    aggregateExposure: (liveGuarantees ?? []).reduce((sum: number, r: any) =>
+      sum + Math.max(0, Number(r.cap_amount) - Number(r.charged_amount ?? 0)), 0),
+    newCap: capPreview, reciprocal: isReciprocal,
+  })
+  if (ineligible) return apiErr(ineligible, 400)
 
   const { data: existing } = await supa.from('group_guarantors').select('id,status')
     .eq('group_id', params.id).eq('member_id', collector.id)
