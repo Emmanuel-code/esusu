@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, PREMIUM_PRICES } from '@/lib/api-helpers'
 import { Paystack, PaystackError, MOMO_CHARGE_CODES } from '@/lib/services'
 import { normalizeAnyPhone, toGhanaLocalAccount } from '@/lib/phone'
-import { reservationFits } from '@/lib/failsafe'
+import { reservationFits, chargeBreakdown } from '@/lib/failsafe'
 
 const uuid = z.string().uuid()
 const schema = z.object({
@@ -190,6 +190,13 @@ export async function POST(req: NextRequest) {
     if (!reservationFits(amount, cap, livePending))
       return apiErr(`A payment of GHS ${livePending.toFixed(2)} for this is already pending. Finish or wait for it to expire (2 hours) before paying again — do not pay twice.`, 409)
   }
+  // Paystack 1.95% collection fee passed to the member, visible
+  // before paying. tx.amount stays the base obligation (pot
+  // accounting unchanged); metadata carries fee + charge total.
+  const { paymentFee, total: chargeTotal } = chargeBreakdown(amount, type)
+  serverMeta.baseAmount = amount
+  serverMeta.paymentFee = paymentFee
+  serverMeta.chargeTotal = chargeTotal
   const reference = genRef('PAY')
   const { data: tx, error: txErr } = await supa.from('transactions').insert({
     user_id: auth.userId, group_id: txGroupId, round_id: txRoundId,
@@ -212,14 +219,15 @@ export async function POST(req: NextRequest) {
 
     const result = await Paystack.initializeTransaction({
       email: userRow?.email || `${auth.userId}@susu.app`,
-      amount, currency: 'GHS', reference,
+      amount: chargeTotal, currency: 'GHS', reference,
       callbackUrl: `${(process.env.NEXT_PUBLIC_APP_URL ?? '').replace(/\/$/, '')}/api/payments/callback?ref=${reference}`,
       channels,
       metadata: { transactionId: tx.id, userId: auth.userId, type, ...serverMeta, newMethod: undefined },
       mobileMoneyPhone: momoPhone, mobileMoneyProvider: momoProvider,
     })
     return apiOk({
-      transactionId: tx.id, reference, amount, currency: 'GHS',
+      transactionId: tx.id, reference, amount, baseAmount: amount,
+      paymentFee, total: chargeTotal, currency: 'GHS',
       authorizationUrl: result.authorization_url, accessCode: result.access_code,
     })
   } catch (e) {

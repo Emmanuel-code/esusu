@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, isPremiumActive } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
 import { collectorGate, payoutHoldCheck, audit, claimRoundLock } from '@/lib/failsafe-server'
-import { velocityExceeded, ghs } from '@/lib/failsafe'
+import { velocityExceeded, ghs, effectiveEarlyWithdrawalFeePercent } from '@/lib/failsafe'
 
 const schema = z.object({
   groupId: z.string().uuid(),
@@ -28,7 +28,8 @@ async function availableFor(supa: any, roundId: string, collectorMemberId: strin
     .eq('round_id', roundId).in('type', ['withdrawal', 'payout'])
     .in('status', ['pending', 'processing', 'success'])
   const drawn = round2((txs ?? []).reduce((s: number, t: any) => s + Number(t.amount), 0))
-  return round2(collected - drawn)
+  const { data: roundRow } = await supa.from('rounds').select('late_fee_pot_credit').eq('id', roundId).maybeSingle()
+  return round2(collected + Number(roundRow?.late_fee_pot_credit ?? 0) - drawn)
 }
 
 export async function POST(req: NextRequest) {
@@ -86,8 +87,8 @@ export async function POST(req: NextRequest) {
   if (!pm) return apiErr('Payment method not found', 404)
   const hold = await payoutHoldCheck(supa, { userId: auth.userId, groupId, pm })
   if (hold) return apiErr(hold, 409)
-  const feePercent = Number(group.early_withdrawal_fee_percent ?? 0)
-  const fee = feePercent > 0 ? round2(amount * feePercent / 100) : 0
+  const feePercent = effectiveEarlyWithdrawalFeePercent(group.early_withdrawal_fee_percent)
+  const fee = round2(amount * feePercent / 100)
   const netAmount = round2(amount - fee)
   if (netAmount <= 0) return apiErr('Amount too small after the early-withdrawal fee', 400)
 
@@ -125,18 +126,13 @@ export async function POST(req: NextRequest) {
     })
     // Early withdrawal = collected. Exit/default debt now applies.
     await supa.from('group_members').update({ has_collected: true }).eq('id', member.id)
-    if (fee > 0) {
-      await supa.from('platform_revenue').insert({
-        type: 'commission', amount: fee, source_user_id: auth.userId,
-        source_group_id: groupId, source_tx_id: tx.id,
-        metadata: { kind: 'early_withdrawal_fee', grossAmount: amount, feePercent },
-      })
-    }
+    // Fee revenue is booked only on confirmed transfer success
+    // (webhook), never at initiation.
     await audit(supa, auth.userId, 'early_withdrawal', {
       targetType: 'transaction', targetId: tx.id, groupId,
       detail: { grossAmount: amount, fee, netAmount },
     })
-    return apiOk({ transactionId: tx.id, reference, amount: netAmount, grossAmount: amount, fee, available: afterReserve })
+    return apiOk({ transactionId: tx.id, reference, amount: netAmount, grossAmount: amount, fee, feePercent, available: afterReserve })
   } catch (e) {
     console.error('[payments/withdraw]', e)
     if (e instanceof PaystackError && e.ambiguous) {

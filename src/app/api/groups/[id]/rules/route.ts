@@ -1,7 +1,7 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, round2 } from '@/lib/api-helpers'
-import { groupRulesSnapshot, effectiveCollateralDue, CURRENT_RULES_VERSION } from '@/lib/failsafe'
+import { groupRulesSnapshot, effectiveCollateralDue, CURRENT_RULES_VERSION, effectiveEarlyWithdrawalFeePercent } from '@/lib/failsafe'
 import { notify, groupLog, audit } from '@/lib/failsafe-server'
 
 const money = z.number().finite()
@@ -55,7 +55,7 @@ export async function PATCH(req: NextRequest, { params }: { params: { id: string
   if (p.data.payBeforeJoin !== undefined) update.pay_before_join = p.data.payBeforeJoin
   if (p.data.guarantorRequired !== undefined) update.guarantor_required = p.data.guarantorRequired
   if (p.data.earlyWithdrawalAllowed !== undefined) update.early_withdrawal_allowed = p.data.earlyWithdrawalAllowed
-  if (p.data.earlyWithdrawalFeePercent !== undefined) update.early_withdrawal_fee_percent = round2(p.data.earlyWithdrawalFeePercent)
+  if (p.data.earlyWithdrawalFeePercent !== undefined) update.early_withdrawal_fee_percent = effectiveEarlyWithdrawalFeePercent(p.data.earlyWithdrawalFeePercent)
   if (p.data.newMemberCollectLast !== undefined) update.new_member_collect_last = p.data.newMemberCollectLast
   if (p.data.trustedCircle !== undefined) update.trusted_circle = p.data.trustedCircle
 

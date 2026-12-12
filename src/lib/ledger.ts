@@ -42,6 +42,13 @@ export const cashInEntries = (amount: number, liability: string): LedgerEntry[] 
   { account: liability, credit: amount },
 ]
 /** Cash out to a member: Dr liability, Cr paystack_cash. */
+/** Charge in with pass-through payment fee: Dr cash (total),
+ *  Cr liability (base), Cr payment_fee_passthrough (Paystack's cut). */
+export const chargeInEntries = (base: number, paymentFee: number, liability: string): LedgerEntry[] => [
+  { account: 'paystack_cash', debit: round2(base + paymentFee) },
+  { account: liability, credit: base },
+  { account: 'payment_fee_passthrough', credit: paymentFee },
+]
 export const cashOutEntries = (amount: number, liability: string): LedgerEntry[] => [
   { account: liability, debit: amount },
   { account: 'paystack_cash', credit: amount },

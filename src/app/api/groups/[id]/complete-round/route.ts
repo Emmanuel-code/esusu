@@ -57,9 +57,12 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     .select('amount_paid,cash_paid,manual_paid,is_exempt').eq('round_id', round.id)
   // ONLY verified cash funds a payout. Manual mark-paid money was
   // paid outside eSusu and is excluded by construction.
+  // Verified cash + late-fee pot share (50% of late fees belongs
+  // to the pot and reaches the collector).
   const cashCollected = round2((contribs ?? [])
     .filter((c: any) => !c.is_exempt)
-    .reduce((s: number, c: any) => s + Number(c.cash_paid ?? 0), 0))
+    .reduce((s: number, c: any) => s + Number(c.cash_paid ?? 0), 0)
+    + Number(round.late_fee_pot_credit ?? 0))
   const manualCollected = round2((contribs ?? [])
     .filter((c: any) => !c.is_exempt)
     .reduce((s: number, c: any) => s + Number(c.manual_paid ?? 0), 0))

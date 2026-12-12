@@ -17,7 +17,7 @@ export async function GET(req: NextRequest) {
   try {
     const supa = createServiceSupabase()
     const { data: tx } = await supa.from('transactions')
-      .select('group_id,amount,status').eq('provider_reference', ref).maybeSingle()
+      .select('group_id,amount,status,metadata').eq('provider_reference', ref).maybeSingle()
     if (tx) {
       groupId = tx.group_id
       if (tx.status === 'success') display = 'success'
@@ -27,7 +27,7 @@ export async function GET(req: NextRequest) {
         // the query string and write nothing back.
         const ps = await Paystack.verifyTransaction(ref).catch(() => null)
         if (ps?.status === 'success' && ps.currency === 'GHS' &&
-            ps.amount === Math.round(Number(tx.amount) * 100)) display = 'success'
+            ps.amount === Math.round(Number((tx.metadata as any)?.chargeTotal ?? tx.amount) * 100)) display = 'success'
         else if (ps && ['failed', 'abandoned', 'reversed'].includes(ps.status)) display = 'failed'
       }
     }

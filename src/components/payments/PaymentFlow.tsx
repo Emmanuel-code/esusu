@@ -13,6 +13,8 @@ const MOMO  = ['MTN MoMo','Vodafone Cash','AirtelTigo Money']
 const BANKS = ['GCB Bank','Ecobank Ghana','Stanbic Bank','Fidelity Bank','Access Bank','UBA Ghana']
 const MCODES: Record<string,string> = { 'MTN MoMo':'mtn','Vodafone Cash':'vodafone','AirtelTigo Money':'tigo' }
 const fmts = (n:number) => `GHS ${Number(n).toLocaleString('en-GH',{maximumFractionDigits:0})}`
+const fmt2 = (n:number) => `GH₵${Number(n).toFixed(2)}`
+const PAYSTACK_FEE_PERCENT = 1.95
 type Step = 'method'|'processing'|'redirecting'|'polling'|'done'|'failed'|'abandoned'
 
 export interface PaymentFlowProps { amount:number;type:string;purpose:string;groupId?:string;roundId?:string;memberId?:string;contributionId?:string;debtId?:string;metadata?:Record<string,unknown>;onClose():void;onSuccess(ref:string):void }
@@ -79,13 +81,15 @@ export function PaymentFlow({ amount,type,purpose,groupId,roundId,memberId,contr
         <div style={{fontSize:11,color:C.muted,textTransform:'uppercase',letterSpacing:'.07em',marginBottom:5,fontWeight:700}}>{newType==='momo'?'MoMo Number':'Account Number'}</div>
         <input type={newType==='momo'?'tel':'text'} value={newNum} onChange={e=>setNewNum(e.target.value)} placeholder={newType==='momo'?'024 000 0000':'0000000000'} aria-label={newType==='momo'?'Ghana MoMo number':'Account number'} autoComplete={newType==='momo'?'tel':'off'} style={{width:'100%',background:C.card,border:`1.5px solid ${C.border}`,borderRadius:10,padding:'10px 12px',color:C.text,fontSize:16,outline:'none'}}/>
       </div>}
-      <div style={{background:C.sf,borderRadius:11,padding:'12px 15px',marginBottom:14,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
-        <span style={{fontSize:13,color:C.sub}}>Amount</span>
-        <span style={{fontSize:22,fontWeight:900,color:C.green,fontFamily:FD}}>{fmts(amount)}</span>
-      </div>
+      {(()=>{ const fee=type==='premium'?0:Math.round(amount*PAYSTACK_FEE_PERCENT)/100; const total=Math.round((amount+fee)*100)/100; return <div style={{background:C.sf,borderRadius:11,padding:'12px 15px',marginBottom:14}}>
+        <div style={{display:'flex',justifyContent:'space-between',fontSize:13,color:C.sub,marginBottom:5}}><span>{type==='premium'?'Premium (all-in)':'Amount'}</span><span>{fmt2(amount)}</span></div>
+        {fee>0&&<div style={{display:'flex',justifyContent:'space-between',fontSize:13,color:C.sub,marginBottom:5}}><span>Payment fee (Paystack {PAYSTACK_FEE_PERCENT}%)</span><span>{fmt2(fee)}</span></div>}
+        <div style={{display:'flex',justifyContent:'space-between',alignItems:'center',borderTop:`1px solid ${C.border}`,paddingTop:8}}><span style={{fontSize:13,color:C.text,fontWeight:700}}>Total to pay</span><span style={{fontSize:22,fontWeight:900,color:C.green,fontFamily:FD}}>{fmt2(total)}</span></div>
+        {fee>0&&<div style={{fontSize:11,color:C.muted,marginTop:6}}>The fee goes to Paystack. Your {fmt2(amount)} counts in full — the pot is never shorted by it.</div>}
+      </div> })()}
       <div style={{fontSize:11,color:C.muted,textAlign:'center',marginBottom:13}}>Secure payment via Paystack · You will be redirected to Paystack to approve</div>
       {payErr&&<div role="alert" style={{color:C.red,fontSize:12.5,marginBottom:12}}>{payErr}</div>}
-      <Btn full onClick={handlePay} loading={initiate.isPending} disabled={!pm&&!(addNew&&newNum.trim())} icon="→">Pay {fmts(amount)}</Btn>
+      <Btn full onClick={handlePay} loading={initiate.isPending} disabled={!pm&&!(addNew&&newNum.trim())} icon="→">Pay {fmt2(type==='premium'?amount:Math.round((amount+Math.round(amount*PAYSTACK_FEE_PERCENT)/100)*100)/100)}</Btn>
     </>}
     {step==='processing'&&<div style={{textAlign:'center',padding:'32px 0'}}><Spin size={50}/><div style={{fontSize:15,fontWeight:700,color:C.text,marginTop:22}}>Starting payment…</div><div style={{fontSize:13,color:C.sub,marginTop:5}}>Preparing your Paystack checkout</div></div>}
     {step==='redirecting'&&<div style={{textAlign:'center',padding:'32px 0'}}><Spin size={50}/><div style={{fontSize:15,fontWeight:700,color:C.text,marginTop:22}}>Redirecting to Paystack…</div><div style={{fontSize:13,color:C.sub,marginTop:5}}>Approve the payment there. You will be brought back here afterwards.</div>{authUrl&&<div style={{marginTop:16}}><a href={authUrl} style={{color:C.teal,fontWeight:700,fontSize:13}}>Tap here if you are not redirected</a></div>}{ref&&<div style={{fontSize:11.5,color:C.muted,marginTop:10,fontFamily:FM}}>{ref}</div>}</div>}

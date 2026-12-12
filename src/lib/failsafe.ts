@@ -4,9 +4,29 @@
 export const round2 = (n: number) => Math.round((Number(n) + Number.EPSILON) * 100) / 100
 export const ghs = (n: number) => `GH₵${round2(n).toFixed(2)}`
 
-export const CURRENT_RULES_VERSION = 2
+export const CURRENT_RULES_VERSION = 3
 export const COOLING_DAYS = 7
 export const TRUSTED_POT_CAP = 2000 // GH₵, until collector verified+proven
+export const PAYSTACK_FEE_PERCENT = 1.95
+export const EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT = 1
+/** Paystack collection fee passed to the member, shown before paying.
+ *  Premium is all-in (platform absorbs it). Pot accounting uses the
+ *  base amount only; the fee never enters the pot. */
+export function chargeBreakdown(baseAmount: number, type: string): { base: number; paymentFee: number; total: number } {
+  const base = round2(Math.max(0, baseAmount))
+  const paymentFee = type === 'premium' ? 0 : round2(base * PAYSTACK_FEE_PERCENT / 100)
+  return { base, paymentFee, total: round2(base + paymentFee) }
+}
+/** Platform floor: admin may set higher, never below 1%. */
+export function effectiveEarlyWithdrawalFeePercent(p: number | null | undefined): number {
+  const v = Number(p ?? EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT)
+  return round2(Math.min(10, Math.max(EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT, Number.isFinite(v) ? v : EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT)))
+}
+/** Late fee: half to the group pot, half platform revenue. */
+export function lateFeeSplit(amount: number): { potShare: number; platformShare: number } {
+  const platformShare = round2(Math.max(0, amount) / 2)
+  return { potShare: round2(Math.max(0, amount) - platformShare), platformShare }
+}
 export const VELOCITY = {
   groupsJoinedPerDay: 3,
   withdrawalsPerDay: 3,
@@ -177,7 +197,7 @@ export const GROUP_RULE_DEFAULTS = {
   payBeforeJoin: true,
   guarantorRequired: true,
   earlyWithdrawalAllowed: true,
-  earlyWithdrawalFeePercent: 0,
+  earlyWithdrawalFeePercent: 1,
   newMemberCollectLast: true,
   lateFee: 10,
   graceDays: 5,
@@ -201,7 +221,7 @@ export function groupRulesSnapshot(g: GroupRulesInput) {
   const payBeforeJoin = g.payBeforeJoin ?? GROUP_RULE_DEFAULTS.payBeforeJoin
   const guarantorRequired = g.guarantorRequired ?? GROUP_RULE_DEFAULTS.guarantorRequired
   const earlyWithdrawalAllowed = g.earlyWithdrawalAllowed ?? GROUP_RULE_DEFAULTS.earlyWithdrawalAllowed
-  const earlyWithdrawalFeePercent = g.earlyWithdrawalFeePercent ?? 0
+  const earlyWithdrawalFeePercent = effectiveEarlyWithdrawalFeePercent(g.earlyWithdrawalFeePercent)
   const newMemberCollectLast = g.newMemberCollectLast ?? GROUP_RULE_DEFAULTS.newMemberCollectLast
   return {
     rulesVersion: Math.max(g.rulesVersion ?? CURRENT_RULES_VERSION, CURRENT_RULES_VERSION),
@@ -232,9 +252,10 @@ export function groupRulesSnapshot(g: GroupRulesInput) {
         : 'This group admin turned off the guarantor requirement for early collectors. Collateral, default debt and platform fraud checks still apply.',
       'Platform minimums no admin can waive, in any group including family: one account per phone and verified ID, NO verified ID = NO payout, and payout only to a mobile money number matching your verified phone/name.',
       ...(g.trustedCircle ? [`This is a trusted/family circle: collateral default is lower and the guarantor is optional, but ID, phone and payout name-match stay mandatory, new/unproven members still post at least half a contribution as collateral, and the pot is capped at ${ghs(TRUSTED_POT_CAP)} until the collector is verified and proven.`] : []),
-      `Late payment after ${g.graceDays} grace day(s) adds a ${ghs(g.lateFee)} late fee.`,
+      `Late payment after ${g.graceDays} grace day(s) adds a ${ghs(g.lateFee)} late fee: half goes to the group pot, half is platform revenue.`,
+      `Payments (contribution, collateral, upfront, late fee, debt repayment) add Paystack's ${PAYSTACK_FEE_PERCENT}% payment fee on top, shown before you pay. The pot itself is contributions only. Premium price is all-in.`,
       'If you collect and then miss a payment past the grace period, or leave owing money: your collateral is applied to the debt, your guarantor is charged up to their cap, the rest stays as a recorded debt, and you cannot join new groups until it is cleared.',
-      `A ${fee}% platform fee is deducted from non-premium payouts (Premium pays 0%). Early withdrawal is Premium-only and only from money already paid in.`,
+      `A ${fee}% platform fee is deducted from non-premium payouts (Premium pays 0%). Early withdrawal is Premium-only, only from money already paid in, and carries a ${earlyWithdrawalFeePercent}% fee (platform minimum ${EARLY_WITHDRAWAL_FEE_FLOOR_PERCENT}%; the admin may set it higher, never lower), shown before you confirm.`,
     ],
   }
 }
@@ -272,7 +293,7 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
   {
     title: 'Late fees and grace period',
     body: [
-      'Each group sets a grace period in days and a late fee. Pay within the grace period and nothing extra is charged. After it, the late fee is added once for that round.',
+      'Each group sets a grace period in days and a late fee. Pay within the grace period and nothing extra is charged. After it, the late fee is added once for that round. Half of every late fee goes to the group pot (the collector receives it), half is platform revenue.',
       'You can pay a contribution in instalments. Every payment is recorded; a round is only settled when the full amount is in.',
     ],
   },
@@ -289,7 +310,7 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
     title: 'Early withdrawal',
     body: [
       'Premium members who are collecting this round may withdraw early, but only from contributions already paid in by other members — never from money that has not arrived.',
-      'Anything withdrawn early is deducted from the final pot for that round.',
+      'Anything withdrawn early is deducted from the final pot for that round. Early withdrawal carries a fee of at least 1% (platform minimum — your group admin may set it higher, never lower). The exact fee and the amount you will receive are shown before you confirm.',
     ],
   },
   {
@@ -302,7 +323,9 @@ export const RULES_SECTIONS: { title: string; body: string[] }[] = [
   {
     title: 'Fees',
     body: [
-      'A 2% platform fee is deducted from non-premium payouts. Premium (GH₵49/month or GH₵399/year) pays 0% payout fee and unlocks early withdrawal and the AI advisor.',
+      'A 2% platform fee is deducted from non-premium payouts. Premium (GH₵49/month or GH₵399/year) pays 0% payout fee and unlocks early withdrawal and the AI advisor. The Premium price is all-in.',
+      'When you pay a contribution, collateral, upfront amount, late fee or debt repayment, Paystack\'s 1.95% payment fee is added on top and shown before you pay (example: GH₵100 contribution + GH₵1.95 fee = GH₵101.95 total). The fee goes to Paystack, not into the pot — the pot is contributions only, so collectors are never shorted by it.',
+      'Early withdrawal fee: at least 1%, shown before you confirm. Late fees split half to the group pot, half to the platform.',
       'Payments and payouts run through Paystack in Ghana cedis. A payment counts only when Paystack confirms it — if money leaves your account without confirmation in the app, keep the reference and contact support instead of paying again.',
     ],
   },

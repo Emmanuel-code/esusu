@@ -3,7 +3,7 @@ import { randomBytes } from 'crypto'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, toCamel, round2, isPremiumActive } from '@/lib/api-helpers'
 import { GROUP_SELECT, presentGroup } from '@/lib/groups'
-import { GROUP_RULE_DEFAULTS, effectiveCollateralDue, CURRENT_RULES_VERSION, velocityExceeded } from '@/lib/failsafe'
+import { GROUP_RULE_DEFAULTS, effectiveCollateralDue, CURRENT_RULES_VERSION, velocityExceeded, effectiveEarlyWithdrawalFeePercent } from '@/lib/failsafe'
 import { standingBlock, recordRulesAcceptance, audit } from '@/lib/failsafe-server'
 
 export async function GET(req: NextRequest) {
@@ -76,7 +76,7 @@ export async function POST(req: NextRequest) {
     pay_before_join: payBeforeJoin,
     guarantor_required: p.data.guarantorRequired ?? GROUP_RULE_DEFAULTS.guarantorRequired,
     early_withdrawal_allowed: p.data.earlyWithdrawalAllowed ?? GROUP_RULE_DEFAULTS.earlyWithdrawalAllowed,
-    early_withdrawal_fee_percent: round2(p.data.earlyWithdrawalFeePercent ?? GROUP_RULE_DEFAULTS.earlyWithdrawalFeePercent),
+    early_withdrawal_fee_percent: effectiveEarlyWithdrawalFeePercent(p.data.earlyWithdrawalFeePercent ?? GROUP_RULE_DEFAULTS.earlyWithdrawalFeePercent),
     new_member_collect_last: p.data.newMemberCollectLast ?? GROUP_RULE_DEFAULTS.newMemberCollectLast,
     trusted_circle: trustedCircle,
   }).select().single()

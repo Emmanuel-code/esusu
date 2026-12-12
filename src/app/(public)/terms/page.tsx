@@ -13,7 +13,7 @@ export default function TermsPage() {
       <H>Collateral, late fees and exiting</H>
       <p>Some groups require collateral before the cycle starts and apply late fees. If you leave after collecting, the contributions you still owe are recorded as a debt, with your collateral applied against it. Refunds due on exit are recorded as refund-pending and processed manually; they are not instant.</p>
       <H>Fees and Premium</H>
-      <p>A 2% platform fee is deducted from non-premium payouts. Premium costs GH₵49 per month or GH₵399 per year, charged in Ghana cedis via Paystack for the period you choose, and gives early withdrawal from paid-in contributions, 0% payout fee and access to the AI advisor.</p>
+      <p>A 2% platform fee is deducted from non-premium payouts. Premium costs GH₵49 per month or GH₵399 per year (all-in), charged in Ghana cedis via Paystack for the period you choose, and gives early withdrawal from paid-in contributions, 0% payout fee and access to the AI advisor. When you pay a contribution, collateral, upfront amount, late fee or debt repayment, Paystack&apos;s 1.95% payment fee is added on top and shown before you pay; it goes to Paystack and never reduces the pot. Early withdrawal carries a fee of at least 1% (your group admin may set it higher, never lower), shown before you confirm. Late fees split half to the group pot and half to the platform.</p>
       <H>Payments</H>
       <p>Payments and transfers are processed by Paystack in GHS. A payment is only complete when Paystack confirms it. If money leaves your account without confirmation in the app, keep the payment reference and contact support (see the Support page) rather than paying again.</p>
       <H>Your responsibilities</H>

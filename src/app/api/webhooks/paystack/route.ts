@@ -3,8 +3,8 @@ import { createServiceSupabase } from '@/lib/supabase/service'
 import { Paystack } from '@/lib/services'
 import { PREMIUM_PRICES, round2 } from '@/lib/api-helpers'
 import { notify, groupLog, debtOutstanding, settlePayout, failTransfer, flagFraud } from '@/lib/failsafe-server'
-import { recordLedger, cashInEntries, cashOutEntries } from '@/lib/ledger'
-import { refundSlice } from '@/lib/failsafe'
+import { recordLedger, cashInEntries, cashOutEntries, chargeInEntries } from '@/lib/ledger'
+import { refundSlice, lateFeeSplit } from '@/lib/failsafe'
 import { ghs } from '@/lib/failsafe'
 
 const ok = () => new NextResponse('OK', { status: 200 })
@@ -14,7 +14,7 @@ const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/
 function amountMatches(tx: any, eData: any): boolean {
   // Paystack amounts are in pesewas (minor units). Transfers may be
   // net of an early-withdrawal fee recorded in metadata.
-  const expected = Number((tx.metadata as any)?.netAmount ?? tx.amount)
+  const expected = Number((tx.metadata as any)?.chargeTotal ?? (tx.metadata as any)?.netAmount ?? tx.amount)
   return eData.currency === 'GHS' &&
     Number.isInteger(eData.amount) &&
     eData.amount === Math.round(expected * 100)
@@ -186,11 +186,25 @@ async function onTransferSuccess(supa: any, eData: any): Promise<NextResponse> {
       }, { onConflict: 'transaction_id' })
       if (error) throw error
       if (meta.memberId) await supa.from('group_members').update({ has_collected: true }).eq('id', meta.memberId)
+      const wdFee = Number(meta.fee ?? 0)
+      const wdNet = Number(meta.netAmount ?? tx.amount)
       await recordLedger(supa, {
         sourceKey: `withdrawal:${tx.provider_reference}`, transactionId: tx.id,
-        groupId: tx.group_id, userId: tx.user_id, memo: 'Early withdrawal settled',
-        entries: cashOutEntries(Number(meta.netAmount ?? tx.amount), 'member_pot_liability'),
+        groupId: tx.group_id, userId: tx.user_id, memo: 'Early withdrawal settled (net + fee)',
+        entries: [
+          { account: 'member_pot_liability', debit: Number(tx.amount) },
+          { account: 'paystack_cash', credit: wdNet },
+          { account: 'platform_revenue', credit: wdFee },
+        ],
       }).catch(e => console.error('[ledger withdrawal]', e))
+      if (wdFee > 0) {
+        const { data: existingRev } = await supa.from('platform_revenue').select('id').eq('source_tx_id', tx.id).maybeSingle()
+        if (!existingRev) await supa.from('platform_revenue').insert({
+          type: 'commission', amount: wdFee, source_user_id: tx.user_id,
+          source_group_id: tx.group_id, source_tx_id: tx.id,
+          metadata: { kind: 'early_withdrawal_fee', grossAmount: Number(tx.amount) },
+        })
+      }
       if (!meta.notified) {
         await supa.from('group_logs').insert({
           group_id: tx.group_id, user_id: tx.user_id, type: 'withdrawal',
@@ -264,7 +278,7 @@ async function handleCharge(supa: any, tx: any) {
         await recordLedger(supa, {
           sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
           groupId: tx.group_id, userId: tx.user_id, memo: 'Contribution confirmed',
-          entries: cashInEntries(amount, excess > 0 ? 'unapplied_liability' : 'member_pot_liability'),
+          entries: chargeInEntries(amount, Number(meta.paymentFee ?? 0), excess > 0 ? 'unapplied_liability' : 'member_pot_liability'),
         })
         if (excess > 0) {
           await flagFraud(supa, 'unapplied_payment',
@@ -306,7 +320,7 @@ async function handleCharge(supa: any, tx: any) {
       if (['exited','forfeit'].includes(member.status)) {
         await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
           groupId: tx.group_id, userId: tx.user_id, memo: 'Stale collateral, refund due',
-          entries: cashInEntries(amount, 'unapplied_liability') })
+          entries: chargeInEntries(amount, Number(meta.paymentFee ?? 0), 'unapplied_liability') })
         await flagFraud(supa, 'unapplied_payment', `Stale collateral ${tx.provider_reference} paid after exit; refund due.`,
           { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `unapplied:${tx.provider_reference}` })
         await supa.from('transactions').update({ metadata: { ...meta, credited: true, excessAmount: amount } }).eq('id', tx.id)
@@ -323,7 +337,7 @@ async function handleCharge(supa: any, tx: any) {
       }
       await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
         groupId: tx.group_id, userId: tx.user_id, memo: 'Collateral confirmed',
-        entries: cashInEntries(amount, 'collateral_liability') }).catch(e => console.error('[ledger]', e))
+        entries: chargeInEntries(amount, Number(meta.paymentFee ?? 0), 'collateral_liability') }).catch(e => console.error('[ledger]', e))
       await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
       if (!meta.notified) {
         await supa.from('notifications').insert({ user_id: tx.user_id, type: 'payment', title: '✅ Collateral Paid', body: `Your GHS ${amount.toFixed(2)} collateral has been confirmed.` })
@@ -341,7 +355,7 @@ async function handleCharge(supa: any, tx: any) {
           // Stale upfront: do not insert/activate mid-cycle.
           await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
             groupId: tx.group_id, userId: tx.user_id, memo: 'Stale upfront, refund due',
-            entries: cashInEntries(amount, 'unapplied_liability') })
+            entries: chargeInEntries(amount, Number(meta.paymentFee ?? 0), 'unapplied_liability') })
           await flagFraud(supa, 'unapplied_payment', `Stale upfront ${tx.provider_reference} (member ${m.status}); refund due, spot not activated.`,
             { userId: tx.user_id, groupId: tx.group_id ?? undefined, sourceKey: `unapplied:${tx.provider_reference}` })
           await supa.from('transactions').update({ metadata: { ...meta, credited: true, excessAmount: amount } }).eq('id', tx.id)
@@ -358,9 +372,10 @@ async function handleCharge(supa: any, tx: any) {
       await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
         groupId: tx.group_id, userId: tx.user_id, memo: 'Upfront confirmed',
         entries: [
-          { account: 'paystack_cash', debit: amount },
+          { account: 'paystack_cash', debit: round2(amount + Number(meta.paymentFee ?? 0)) },
           { account: 'collateral_liability', credit: Number(meta.collateralDue ?? 0) },
           { account: 'member_pot_liability', credit: round2(amount - Number(meta.collateralDue ?? 0)) },
+          { account: 'payment_fee_passthrough', credit: Number(meta.paymentFee ?? 0) },
         ] }).catch(e => console.error('[ledger]', e))
       await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
       if (!meta.notified) {
@@ -401,7 +416,7 @@ async function handleCharge(supa: any, tx: any) {
         }
         await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
           groupId: tx.group_id, userId: tx.user_id, memo: 'Debt repayment confirmed',
-          entries: cashInEntries(amount, 'member_pot_liability') }).catch(e => console.error('[ledger]', e))
+          entries: chargeInEntries(amount, Number(meta.paymentFee ?? 0), 'member_pot_liability') }).catch(e => console.error('[ledger]', e))
         await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
         await notify(supa, tx.user_id, 'payment', cleared ? '✅ Debt Cleared' : '✅ Debt Repayment Recorded',
           cleared ? `Your ${ghs(amount)} repayment cleared this debt. Your standing is restored — you can join new groups again.`
@@ -444,10 +459,31 @@ async function handleCharge(supa: any, tx: any) {
     }
     case 'late_fee': {
       if (!meta.credited) {
+        // 50% group pot (collector receives it), 50% platform.
+        const { potShare, platformShare } = lateFeeSplit(amount)
         await recordLedger(supa, { sourceKey: `charge:${tx.provider_reference}`, transactionId: tx.id,
-          groupId: tx.group_id, userId: tx.user_id, memo: 'Late fee confirmed',
-          entries: cashInEntries(amount, 'platform_revenue') }).catch(e => console.error('[ledger]', e))
-        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+          groupId: tx.group_id, userId: tx.user_id, memo: 'Late fee confirmed (50% pot / 50% platform)',
+          entries: [
+            { account: 'paystack_cash', debit: round2(amount + Number(meta.paymentFee ?? 0)) },
+            { account: 'member_pot_liability', credit: potShare },
+            { account: 'platform_revenue', credit: platformShare },
+            { account: 'payment_fee_passthrough', credit: Number(meta.paymentFee ?? 0) },
+          ] }).catch(e => console.error('[ledger]', e))
+        if (tx.round_id && potShare > 0) {
+          const { data: r } = await supa.from('rounds').select('late_fee_pot_credit').eq('id', tx.round_id).maybeSingle()
+          await supa.from('rounds').update({
+            late_fee_pot_credit: round2(Number(r?.late_fee_pot_credit ?? 0) + potShare),
+          }).eq('id', tx.round_id)
+        }
+        if (platformShare > 0) {
+          const { data: existingRev } = await supa.from('platform_revenue').select('id').eq('source_tx_id', tx.id).maybeSingle()
+          if (!existingRev) await supa.from('platform_revenue').insert({
+            type: 'late_fee', amount: platformShare, source_user_id: tx.user_id,
+            source_group_id: tx.group_id, source_tx_id: tx.id,
+            metadata: { kind: 'late_fee_platform_share', grossAmount: amount, potShare },
+          })
+        }
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true, lateFeePotShare: potShare, lateFeePlatformShare: platformShare } }).eq('id', tx.id)
       }
       if (!meta.notified) {
         await supa.from('group_logs').insert({ group_id: tx.group_id, user_id: tx.user_id, type: 'late_fee', text: `Late fee GHS ${amount.toFixed(2)} paid.` })
@@ -476,8 +512,9 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
   if (eventId && seen.includes(eventId)) return ok()
   const refundAmount = Number.isInteger(eData.amount)
     ? round2(eData.amount / 100) : round2(Number(tx.amount))
+  const chargeTotal = Number(meta.chargeTotal ?? tx.amount)
   const { slice, cumulative, fullyRefunded } = refundSlice({
-    txAmount: Number(tx.amount),
+    txAmount: chargeTotal,
     alreadyRefunded: Number(tx.refunded_amount ?? 0),
     refundAmount,
   })
@@ -493,9 +530,12 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
     .select('id').maybeSingle()
   if (!claimed) return retry() // concurrent refund event; redeliver
 
+  // Obligation part of the refunded slice (rest is the payment fee).
+  const baseSlice = chargeTotal > 0 ? round2(slice * Number(tx.amount) / chargeTotal) : slice
+  const feeSlice = round2(slice - baseSlice)
   try {
     if (tx.type === 'contribution' && meta.credited && tx.contribution_id) {
-      const appliedSlice = Math.min(slice, Number(meta.appliedAmount ?? tx.amount))
+      const appliedSlice = Math.min(baseSlice, Number(meta.appliedAmount ?? tx.amount))
       const { data: contrib } = await supa.from('round_contributions').select('*')
         .eq('id', tx.contribution_id).maybeSingle()
       if (contrib && appliedSlice > 0) {
@@ -526,13 +566,13 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
       const { data: m } = await supa.from('group_members')
         .select('collateral_balance').eq('id', meta.memberId).maybeSingle()
       if (m) {
-        const balance = Math.max(0, round2(Number(m.collateral_balance ?? 0) - slice))
+        const balance = Math.max(0, round2(Number(m.collateral_balance ?? 0) - baseSlice))
         await supa.from('group_members').update({
           collateral_balance: balance, collateral_paid: balance > 0,
         }).eq('id', meta.memberId)
       }
     } else if (tx.type === 'upfront' && meta.memberId && meta.credited) {
-      const ratio = Number(tx.amount) > 0 ? slice / Number(tx.amount) : 0
+      const ratio = Number(tx.amount) > 0 ? baseSlice / Number(tx.amount) : 0
       const { data: m } = await supa.from('group_members')
         .select('collateral_balance,prepaid_balance').eq('id', meta.memberId).maybeSingle()
       if (m) await supa.from('group_members').update({
@@ -543,7 +583,7 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
     } else if (tx.type === 'debt_repayment' && meta.debtId && meta.credited) {
       const { data: debt } = await supa.from('member_debts').select('*').eq('id', meta.debtId).maybeSingle()
       if (debt) {
-        const repaid = Math.max(0, round2(Number(debt.repaid) - slice))
+        const repaid = Math.max(0, round2(Number(debt.repaid) - baseSlice))
         const outstanding = round2(Number(debt.principal) - Number(debt.seized_offset) - repaid)
         await supa.from('member_debts').update({
           repaid, status: outstanding > 0 ? 'open' : 'cleared',
@@ -553,14 +593,35 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
           .update({ default_flag: outstanding > 0 }).eq('id', debt.member_id)
       }
     }
+    if (tx.type === 'late_fee' && meta.credited) {
+      const { potShare, platformShare } = lateFeeSplit(baseSlice)
+      if (tx.round_id && potShare > 0) {
+        const { data: r } = await supa.from('rounds').select('late_fee_pot_credit').eq('id', tx.round_id).maybeSingle()
+        if (r) await supa.from('rounds').update({
+          late_fee_pot_credit: Math.max(0, round2(Number(r.late_fee_pot_credit ?? 0) - potShare)),
+        }).eq('id', tx.round_id)
+      }
+      const { data: rev } = await supa.from('platform_revenue').select('id,amount').eq('source_tx_id', tx.id).maybeSingle()
+      if (rev) {
+        const left = round2(Number(rev.amount) - platformShare)
+        if (left <= 0) await supa.from('platform_revenue').delete().eq('id', rev.id)
+        else await supa.from('platform_revenue').update({ amount: left }).eq('id', rev.id)
+      }
+    }
     await recordLedger(supa, {
       sourceKey: `refund:${tx.provider_reference}:${cumulative}`,
       transactionId: tx.id, groupId: tx.group_id, userId: tx.user_id,
       memo: `Refund processed (${fullyRefunded ? 'full' : 'partial'})`,
-      entries: [
+      entries: tx.type === 'late_fee' ? [
+        { account: 'member_pot_liability', debit: lateFeeSplit(baseSlice).potShare },
+        { account: 'platform_revenue', debit: lateFeeSplit(baseSlice).platformShare },
+        { account: 'payment_fee_passthrough', debit: feeSlice },
+        { account: 'paystack_cash', credit: slice },
+      ] : [
         { account: tx.type === 'collateral' || tx.type === 'upfront' ? 'collateral_liability'
-          : tx.type === 'premium' || tx.type === 'late_fee' ? 'platform_revenue' : 'member_pot_liability',
-          debit: slice },
+          : tx.type === 'premium' ? 'platform_revenue' : 'member_pot_liability',
+          debit: baseSlice },
+        { account: 'payment_fee_passthrough', debit: feeSlice },
         { account: 'paystack_cash', credit: slice },
       ],
     }).catch(e => console.error('[ledger refund]', e))
@@ -570,7 +631,7 @@ async function onRefundProcessed(supa: any, eData: any): Promise<NextResponse> {
     }).eq('id', tx.id)
     await supa.from('notifications').insert({
       user_id: tx.user_id, type: 'payment', title: '↩️ Payment Refunded',
-      body: `GHS ${slice.toFixed(2)} of your GHS ${Number(tx.amount).toFixed(2)} ${tx.type} payment has been refunded${fullyRefunded ? ' and any credit reversed' : ' (partial refund; the rest stays applied)'}.`,
+      body: `GHS ${slice.toFixed(2)} of your GHS ${chargeTotal.toFixed(2)} ${tx.type} payment has been refunded${fullyRefunded ? ' and any credit reversed' : ' (partial refund; the rest stays applied)'}.`,
     })
   } catch (e) {
     console.error('[Paystack webhook refund reversal]', e)

@@ -58,7 +58,14 @@ See `.env.example` for the full list. Key ones:
    charge at the amount still due.
 3. **Server-derived amounts** — clients never set charge amounts or
    types beyond `contribution | collateral | late_fee | premium`.
-   Premium is **GH₵49/month or GH₵399/year**, priced server-side.
+   Premium is **GH₵49/month or GH₵399/year** all-in, priced server-side.
+   Other charges add Paystack's **1.95% payment fee** on top, shown
+   before paying; the pot is contributions only (fee is pass-through,
+   ledger account `payment_fee_passthrough`). Early withdrawal fee
+   has a **1% platform floor** (admin may set higher, never lower),
+   booked as revenue only on confirmed transfer. **Late fees split
+   50% group pot / 50% platform** (`rounds.late_fee_pot_credit`,
+   migration 010; rules version 3).
 4. **Payout** — completing a round transfers
    `verified cash collected − already withdrawn − commission` to the
    collector's default MoMo method. Manual mark-paid money (paid

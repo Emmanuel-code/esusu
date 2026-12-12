@@ -108,7 +108,7 @@ export function InviteModal({ group,onClose }:{ group:Group;onClose():void }) {
 const EMOJIS=['🌍','💰','👨‍👩‍👧‍👦','💼','🌸','🏘','🤝','💎','🌺','⭐','🎯','🏆','🦁','🌴','💡']
 export function CreateGroupModal({ onClose }:{ onClose():void }) {
   const {mutate:create,isPending}=useCreateGroup()
-  const [f,setF]=useState({name:'',emoji:'🌍',amount:'100',frequency:'monthly',maxMembers:'6',collateral:'100',lateFee:'10',graceDays:'5',earlyWithdrawalFeePercent:'0'})
+  const [f,setF]=useState({name:'',emoji:'🌍',amount:'100',frequency:'monthly',maxMembers:'6',collateral:'100',lateFee:'10',graceDays:'5',earlyWithdrawalFeePercent:'1'})
   const [rules,setRules]=useState({payBeforeJoin:true,guarantorRequired:true,earlyWithdrawalAllowed:true,newMemberCollectLast:true,trustedCircle:false})
   const [accepted,setAccepted]=useState(false)
   const toggle=(k:keyof typeof rules)=>(v:boolean)=>setRules(p=>({...p,[k]:v}))
@@ -142,14 +142,14 @@ export function CreateGroupModal({ onClose }:{ onClose():void }) {
           <span style={{fontSize:12.5,color:C.sub,lineHeight:1.55}}><strong style={{color:C.text}}>{label}.</strong> {desc}</span>
         </label>
       ))}
-      {rules.earlyWithdrawalAllowed&&<div style={{marginTop:8}}><Lbl>Early-withdrawal fee %</Lbl><Inp type="number" value={f.earlyWithdrawalFeePercent} onChange={set('earlyWithdrawalFeePercent')} placeholder="0"/></div>}
+      {rules.earlyWithdrawalAllowed&&<div style={{marginTop:8}}><Lbl>Early-withdrawal fee % (platform minimum 1%)</Lbl><Inp type="number" value={f.earlyWithdrawalFeePercent} onChange={set('earlyWithdrawalFeePercent')} placeholder="1"/></div>}
       <p style={{fontSize:11.5,color:C.muted,lineHeight:1.6,marginTop:8}}>Platform minimums you cannot switch off: verified ID before any payout (family included), one account per phone/ID, payout name-match, and collateral of at least one contribution for new/unproven members (half in a trusted circle).</p>
     </div>
     <label style={{display:'flex',gap:9,alignItems:'flex-start',fontSize:12.5,color:C.sub,lineHeight:1.6,marginBottom:14,cursor:'pointer'}}>
       <input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)} style={{marginTop:2,width:16,height:16}}/>
       <span>I accept the <a href="/rules" target="_blank" style={{color:C.teal,fontWeight:700}}>Susu Rules</a> and these group rules. Members will see them plainly before joining.</span>
     </label>
-    <Btn full loading={isPending} disabled={!accepted||!f.name.trim()||!Number(f.amount)||!Number(f.maxMembers)} onClick={()=>{create({name:f.name.trim(),emoji:f.emoji,frequency:f.frequency,amount:Number(f.amount),maxMembers:Number(f.maxMembers),collateral:Number(f.collateral),lateFee:Number(f.lateFee),graceDays:Number(f.graceDays),earlyWithdrawalFeePercent:Number(f.earlyWithdrawalFeePercent)||0,...rules,acceptedRules:true});onClose()}} icon="✓">Create Group</Btn>
+    <Btn full loading={isPending} disabled={!accepted||!f.name.trim()||!Number(f.amount)||!Number(f.maxMembers)} onClick={()=>{create({name:f.name.trim(),emoji:f.emoji,frequency:f.frequency,amount:Number(f.amount),maxMembers:Number(f.maxMembers),collateral:Number(f.collateral),lateFee:Number(f.lateFee),graceDays:Number(f.graceDays),earlyWithdrawalFeePercent:Math.max(1,Number(f.earlyWithdrawalFeePercent)||1),...rules,acceptedRules:true});onClose()}} icon="✓">Create Group</Btn>
   </Modal>
 }
 
@@ -216,10 +216,10 @@ export function WithdrawModal({ group,collector,onClose }:{ group:Group;collecto
       <div><Lbl>Reason</Lbl><Inp value={note} onChange={setNote} placeholder="e.g. Urgent rent" ariaLabel="Reason (optional)"/></div>
     </div>
     {available===0&&<div style={{color:C.orange,fontSize:12.5,background:`${C.orange}10`,border:`1px solid ${C.orange}28`,borderRadius:9,padding:'9px 12px',marginBottom:14}}>No funds available yet. Wait for others to pay in first.</div>}
-    {pay>0&&<div style={{fontSize:12.5,color:C.sub,background:C.sf,borderRadius:9,padding:'9px 12px',marginBottom:14,lineHeight:1.7}}>After this transfer: <strong style={{color:C.text}}>{fmts(alreadyDrawn+pay)}</strong> drawn. Remaining at round end: <strong style={{color:C.gold}}>{fmts(Math.max(0,totalPot-alreadyDrawn-pay))}</strong></div>}
+    {pay>0&&(()=>{ const feePct=Math.max(1,group.earlyWithdrawalFeePercent??1); const fee=Math.round(pay*feePct)/100; return <div style={{fontSize:12.5,color:C.sub,background:C.sf,borderRadius:9,padding:'9px 12px',marginBottom:14,lineHeight:1.7}}>Early-withdrawal fee ({feePct}%, platform minimum 1%): <strong style={{color:C.orange}}>{fmts(fee)}</strong>. You receive: <strong style={{color:C.green}}>{fmts(pay-fee)}</strong>. After this transfer: <strong style={{color:C.text}}>{fmts(alreadyDrawn+pay)}</strong> drawn. Remaining at round end: <strong style={{color:C.gold}}>{fmts(Math.max(0,totalPot-alreadyDrawn-pay))}</strong></div> })()}
     {err&&<div role="alert" style={{color:C.red,fontSize:12.5,background:`${C.red}10`,border:`1px solid ${C.red}28`,borderRadius:9,padding:'9px 12px',marginBottom:14}}>{err}</div>}
     <Btn full v="premium" icon="⭐" loading={withdraw.isPending} disabled={pay<=0||available===0||!pmId} onClick={submit}>{withdraw.isPending?'Sending transfer…':`Withdraw ${pay>0?fmts(pay):'—'} Now`}</Btn>
-    <p style={{textAlign:'center',fontSize:11.5,color:C.muted,marginTop:10}}>This sends money to you — you will not be charged.</p>
+    <p style={{textAlign:'center',fontSize:11.5,color:C.muted,marginTop:10}}>The fee above is deducted from the withdrawal — nothing else is charged.</p>
   </Modal>
 }
 
@@ -521,7 +521,7 @@ function EditRulesForm({ group, busy, run }: { group: GroupT; busy: boolean; run
     amount: String(group.amount), maxMembers: String(group.maxMembers),
     collateral: String(group.collateral), lateFee: String(group.lateFee),
     graceDays: String(group.graceDays),
-    earlyWithdrawalFeePercent: String(group.earlyWithdrawalFeePercent ?? 0),
+    earlyWithdrawalFeePercent: String(Math.max(1,group.earlyWithdrawalFeePercent ?? 1)),
   })
   const [t, setT] = useState({
     payBeforeJoin: !!group.payBeforeJoin, guarantorRequired: group.guarantorRequired !== false,
@@ -551,7 +551,7 @@ function EditRulesForm({ group, busy, run }: { group: GroupT; busy: boolean; run
       <Btn sm loading={busy} onClick={() => run(() => groupsApi.editRules(group.id, {
         amount: Number(f.amount), maxMembers: Number(f.maxMembers),
         collateral: Number(f.collateral), lateFee: Number(f.lateFee),
-        graceDays: Number(f.graceDays), earlyWithdrawalFeePercent: Number(f.earlyWithdrawalFeePercent) || 0,
+        graceDays: Number(f.graceDays), earlyWithdrawalFeePercent: Math.max(1, Number(f.earlyWithdrawalFeePercent) || 1),
         ...t,
       }), 'Rules updated — members must re-accept')}>Save new rules version</Btn>
     </div>
