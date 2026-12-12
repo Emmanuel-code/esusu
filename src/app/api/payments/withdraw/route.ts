@@ -1,88 +1,109 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, requireAuth, genRef } from '@/lib/api-helpers'
-import { Paystack } from '@/lib/services'
+import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, isPremiumActive } from '@/lib/api-helpers'
+import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
 
 const schema = z.object({
-  groupId: z.string(),
-  roundId: z.string(),
-  memberId: z.string(),
-  amount: z.number().positive(),
+  groupId: z.string().uuid(),
+  roundId: z.string().uuid(),
+  memberId: z.string().uuid().optional(),
+  amount: z.number().positive().max(1000000),
   note: z.string().max(200).optional(),
-  paymentMethodId: z.string(),
+  paymentMethodId: z.string().uuid(),
 })
+
+async function availableFor(supa: any, roundId: string, collectorMemberId: string): Promise<number> {
+  // Collected = what non-exempt members actually paid this round.
+  const { data: contribs } = await supa.from('round_contributions')
+    .select('amount_paid,is_exempt,member_id').eq('round_id', roundId)
+  const collected = round2((contribs ?? [])
+    .filter((c: any) => !c.is_exempt && c.member_id !== collectorMemberId)
+    .reduce((s: number, c: any) => s + Number(c.amount_paid), 0))
+  // Reserve BOTH pending and successful withdrawals/payouts so two
+  // concurrent requests cannot draw the same money twice.
+  const { data: txs } = await supa.from('transactions').select('amount')
+    .eq('round_id', roundId).in('type', ['withdrawal', 'payout'])
+    .in('status', ['pending', 'processing', 'success'])
+  const drawn = round2((txs ?? []).reduce((s: number, t: any) => s + Number(t.amount), 0))
+  return round2(collected - drawn)
+}
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth(req)
   if (auth.ok === false) return auth.response
-
-  const { data: user } = await auth.supabase.from('users')
-    .select('is_premium,premium_expires_at,name').eq('id', auth.userId).single()
-  if (!user?.is_premium) return apiErr('Premium subscription required for early withdrawals', 403)
-  if (user.premium_expires_at && new Date(user.premium_expires_at) < new Date())
-    return apiErr('Your Premium subscription has expired', 403)
+  if (!(await rateLimit(`pay:withdraw:${auth.userId}`, 10, 60 * 60 * 1000, { failClosed: true })))
+    return apiErr('Too many withdrawal attempts. Try again later.', 429)
 
   const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr(p.error.issues[0].message, 400)
-  const { groupId, roundId, memberId, amount, note, paymentMethodId } = p.data
+  const { groupId, roundId, memberId, note, paymentMethodId } = p.data
+  const amount = round2(p.data.amount)
+  if (Math.abs(p.data.amount * 100 - Math.round(p.data.amount * 100)) > 1e-9)
+    return apiErr('Amount must have at most 2 decimal places', 400)
+  const supa = auth.supabase
 
-  const { data: round } = await auth.supabase.from('rounds')
-    .select('*, group_members!collector_id(id, user_id)').eq('id', roundId).eq('group_id', groupId).single()
-  if (!round) return apiErr('Round not found', 404)
-  if ((round.group_members as any)?.user_id !== auth.userId)
-    return apiErr('You are not the collector for this round', 403)
+  const { data: user } = await supa.from('users')
+    .select('is_premium,premium_expires_at,name').eq('id', auth.userId).maybeSingle()
+  if (!isPremiumActive(user)) return apiErr('Premium subscription required for early withdrawals', 403)
 
-  // Calculate available funds
-  const { data: contribs } = await auth.supabase.from('round_contributions')
-    .select('amount_paid,is_exempt').eq('round_id', roundId)
-  const paidByOthers = (contribs ?? []).filter((c: any) => !c.is_exempt)
-    .reduce((s: number, c: any) => s + Number(c.amount_paid), 0)
-  const { data: prevWdr } = await auth.supabase.from('early_withdrawals')
-    .select('amount').eq('round_id', roundId).eq('member_id', memberId)
-  const alreadyDrawn = (prevWdr ?? []).reduce((s: number, w: any) => s + Number(w.amount), 0)
-  const available = paidByOthers - alreadyDrawn
+  const { data: group } = await supa.from('groups').select('*').eq('id', groupId).maybeSingle()
+  if (!group) return apiErr('Group not found', 404)
+  if (group.cycle_status !== 'active') return apiErr('Group cycle is not active', 400)
 
-  if (amount > available) return apiErr(`Only GHS ${available.toFixed(2)} available right now`, 400)
+  // memberId, if sent, must be the caller's own member row.
+  const { data: member } = await supa.from('group_members').select('*')
+    .eq('group_id', groupId).eq('user_id', auth.userId).maybeSingle()
+  if (!member) return apiErr('You are not a member of this group', 403)
+  if (memberId && memberId !== member.id) return apiErr('memberId does not belong to you', 403)
+  if (member.status !== 'active' || member.waitlist) return apiErr('Your membership is not active', 403)
 
-  const { data: pm } = await auth.supabase.from('payment_methods')
-    .select('*').eq('id', paymentMethodId).eq('user_id', auth.userId).single()
+  const { data: round } = await supa.from('rounds').select('*')
+    .eq('id', roundId).eq('group_id', groupId).maybeSingle()
+  if (!round) return apiErr('Round not found in this group', 404)
+  if (round.status !== 'open') return apiErr('This round is not open', 400)
+  if (round.round_number !== group.current_round) return apiErr('Withdrawals are only allowed in the current round', 400)
+  if (round.collector_id !== member.id) return apiErr('You are not the collector for this round', 403)
+
+  const { data: pm } = await supa.from('payment_methods')
+    .select('*').eq('id', paymentMethodId).eq('user_id', auth.userId).maybeSingle()
   if (!pm) return apiErr('Payment method not found', 404)
 
+  const available = await availableFor(supa, roundId, member.id)
+  if (amount > available) return apiErr(`Only GHS ${Math.max(0, available).toFixed(2)} available right now`, 400)
+
+  // Reserve first (pending counts against available), then re-check:
+  // if a concurrent withdrawal grabbed the funds in between, back out.
   const reference = genRef('WDR')
-  const { data: tx, error } = await auth.supabase.from('transactions').insert({
+  const { data: tx, error } = await supa.from('transactions').insert({
     user_id: auth.userId, group_id: groupId, round_id: roundId,
     type: 'withdrawal', status: 'pending', amount, currency: 'GHS',
     provider: pm.provider, provider_reference: reference,
-    description: `Early withdrawal — Round ${round.round_number}`, note,
-    metadata: { memberId, roundNumber: round.round_number },
+    description: `Early withdrawal — Round ${round.round_number}`, note: note ?? null,
+    metadata: { memberId: member.id, roundNumber: round.round_number, paymentMethodId },
   }).select().single()
-
   if (error || !tx) return apiErr('Failed to create withdrawal record', 500)
 
-  try {
-    // Get or create Paystack recipient
-    let recipientCode = pm.paystack_authorization_code
-    if (!recipientCode) {
-      const CODES: Record<string, string> = { 'MTN MoMo': 'MTN', 'Vodafone Cash': 'VOD', 'AirtelTigo Money': 'ATL' }
-      const r = await Paystack.createTransferRecipient({
-        type: 'mobile_money', name: (user as any).name ?? 'Susu Member',
-        accountNumber: (pm.number as string).replace(/\D/g, ''),
-        bankCode: CODES[pm.provider as string] ?? 'MTN', currency: 'GHS',
-      })
-      recipientCode = r.recipient_code
-      await auth.supabase.from('payment_methods')
-        .update({ paystack_authorization_code: recipientCode }).eq('id', pm.id)
-    }
+  const afterReserve = await availableFor(supa, roundId, member.id)
+  if (afterReserve < 0) {
+    await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
+    return apiErr('Insufficient collected funds right now. Try a smaller amount.', 400)
+  }
 
+  try {
+    const recipientCode = await ensureTransferRecipient(supa, pm, user?.name ?? 'Susu Member')
     await Paystack.initiateTransfer({
       amount, recipient: recipientCode,
       reason: note ?? `Susu early withdrawal Round ${round.round_number}`, reference,
     })
-
-    return apiOk({ transactionId: tx.id, reference, amount, available: available - amount })
+    return apiOk({ transactionId: tx.id, reference, amount, available: afterReserve })
   } catch (e) {
-    await auth.supabase.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
     console.error('[payments/withdraw]', e)
-    return apiErr('Withdrawal failed. Please try again.', 503)
+    if (e instanceof PaystackError && e.ambiguous) {
+      // Transfer may have gone through: leave pending, webhook decides.
+      return apiErr('Withdrawal is unconfirmed and still pending. Do not retry yet — check your payment history shortly.', 503)
+    }
+    await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() })
+      .eq('id', tx.id).eq('status', 'pending')
+    return apiErr(e instanceof PaystackError ? e.message : 'Withdrawal failed. Please try again.', 503)
   }
 }

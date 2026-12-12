@@ -1,10 +1,14 @@
 // tests/unit/business-logic.test.ts
 // Run: npm test
 
-function calcTrustScore(p: { onTime:number; total:number; rounds:number; forfeits:number }): number {
+// Mirrors recalculate_trust_score() in migration 007:
+// base 50 + up to 30 on-time + up to 15 rounds + up to 5 streak
+// - 20 per forfeit, clamped 0-100.
+function calcTrustScore(p: { onTime:number; total:number; rounds:number; forfeits:number; streak?:number }): number {
   let s = 50
   if (p.total > 0) s += Math.round((p.onTime / p.total) * 30)
   s += Math.min(p.rounds * 2, 15)
+  s += Math.min(p.streak ?? 0, 5)
   s -= p.forfeits * 20
   return Math.max(0, Math.min(100, s))
 }
@@ -29,7 +33,8 @@ describe('Trust Score', () => {
   it('50% on-time adds 15 pts', () => expect(calcTrustScore({onTime:5,total:10,rounds:0,forfeits:0})).toBe(65))
   it('rounds capped at 15 pts', () => expect(calcTrustScore({onTime:0,total:0,rounds:100,forfeits:0})).toBe(65))
   it('forfeit deducts 20 pts', () => expect(calcTrustScore({onTime:10,total:10,rounds:5,forfeits:1})).toBe(70))
-  it('capped at 100', () => expect(calcTrustScore({onTime:100,total:100,rounds:100,forfeits:0})).toBe(100))
+  it('perfect record reaches 100 (50+30+15+5)', () => expect(calcTrustScore({onTime:100,total:100,rounds:100,forfeits:0,streak:9})).toBe(100))
+  it('streak bonus capped at 5', () => expect(calcTrustScore({onTime:0,total:0,rounds:0,forfeits:0,streak:50})).toBe(55))
   it('cannot go below 0', () => expect(calcTrustScore({onTime:0,total:10,rounds:0,forfeits:10})).toBe(0))
 })
 
@@ -64,5 +69,31 @@ describe('Collector Exemption', () => {
   it('pot = amount × (members − 1) from others', () => {
     const amount = 200, members = 6
     expect(amount * (members - 1)).toBe(1000)
+  })
+})
+
+
+import { normalizePhone, normalizeAnyPhone, toGhanaLocalAccount } from '@/lib/phone'
+
+describe('Phone normalization', () => {
+  it('strips trunk 0 for Ghana', () => expect(normalizePhone('+233', '0241234567')).toBe('+233241234567'))
+  it('accepts bare 9-digit national', () => expect(normalizePhone('+233', '241234567')).toBe('+233241234567'))
+  it('accepts +233 international', () => expect(normalizePhone('+233', '+233 24 123 4567')).toBe('+233241234567'))
+  it('accepts 233-prefixed without plus', () => expect(normalizePhone('+233', '233241234567')).toBe('+233241234567'))
+  it('rejects short Ghana numbers', () => expect(normalizePhone('+233', '024123')).toBeNull())
+  it('rejects wrong country code', () => expect(normalizePhone('+233', '+2348012345678')).toBeNull())
+  it('validates other countries 7-12 digits', () => {
+    expect(normalizePhone('+234', '08012345678')).toBe('+2348012345678')
+    expect(normalizePhone('+1', '4155550132')).toBe('+14155550132')
+    expect(normalizePhone('+234', '123')).toBeNull()
+  })
+  it('normalizeAnyPhone defaults to Ghana', () => {
+    expect(normalizeAnyPhone('0241234567')).toBe('+233241234567')
+    expect(normalizeAnyPhone('+2348012345678')).toBe('+2348012345678')
+    expect(normalizeAnyPhone('not-a-phone')).toBeNull()
+  })
+  it('Ghana local MoMo account format', () => {
+    expect(toGhanaLocalAccount('+233241234567')).toBe('0241234567')
+    expect(toGhanaLocalAccount('+2348012345678')).toBeNull()
   })
 })

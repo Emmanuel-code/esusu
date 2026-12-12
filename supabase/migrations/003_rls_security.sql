@@ -35,7 +35,7 @@ end;
 $$;
 
 
-━━━━━━━━ RLS POLICIES ━━━━━━━━
+-- ── RLS POLICIES ──────────────────────────────────────────
 
 -- USERS Table
 -- Users can only read their own data, or data of other members in their groups.

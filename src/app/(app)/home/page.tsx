@@ -9,7 +9,7 @@ import type { Group } from '@/types'
 
 import { motion, AnimatePresence } from 'framer-motion'
 
-const C = { teal: '#00c9a7', tealD: '#003d32', gold: '#f5a623', goldD: '#3d2800', green: '#22d17a', text: '#e8ecff', sub: '#7a8aaa', muted: '#2e3a4e', card: '#111827', border: '#1e2a3a', premBg: '#1a1000', premBdr: 'rgba(245,166,35,.22)' }
+const C = { teal: '#00c9a7', tealD: '#003d32', gold: '#f5a623', goldD: '#3d2800', green: '#22d17a', text: '#e8ecff', sub: '#7a8aaa', muted: '#94a8cc', card: '#111827', border: '#1e2a3a', premBg: '#1a1000', premBdr: 'rgba(245,166,35,.22)' }
 const FD = "'Playfair Display',Georgia,serif"
 const tCol = (s: number) => s >= 85 ? C.green : s >= 65 ? C.gold : '#ff4d6d'
 const tLbl = (s: number) => s >= 85 ? 'Trusted' : s >= 65 ? 'Fair' : 'At Risk'
@@ -34,7 +34,7 @@ export default function HomePage() {
   const { mutate: markRead } = useMarkNotifRead(); const { mutate: joinByCode, isPending: joining } = useJoinByCode()
 
   const [modal, setModal] = useState<MS>(null);
-  const [joinCode, setJCode] = useState('');
+  const [joinCode, setJCode] = useState(''); const [joinConfirm, setJoinConfirm] = useState(false);
   const unread = notifications.filter(n => !n.read);
   const h = new Date().getHours();
   const greeting = h < 12 ? 'Good morning' : h < 17 ? 'Good afternoon' : 'Good evening';
@@ -54,12 +54,12 @@ export default function HomePage() {
         <h1 style={{ fontSize: 26, fontWeight: 900, color: C.text, fontFamily: FD, lineHeight: 1.2, letterSpacing: '-.02em', margin: 0 }}>
           {greeting}, <span style={{ backgroundImage: `linear-gradient(135deg,${C.teal},${C.green})`, WebkitBackgroundClip: 'text', WebkitTextFillColor: 'transparent' }}>{user.name?.split(' ')[0] ?? 'there'}</span>{user.isPremium ? ' ⭐' : ''}
         </h1>
-        <p style={{ fontSize: 13, color: C.sub, marginTop: 4, margin: '4px 0 0' }}>Here's your Susu overview</p>
+        <p style={{ fontSize: 13, color: C.sub, marginTop: 4, margin: '4px 0 0' }}>Here&apos;s your Susu overview</p>
       </motion.div>
 
       {myCol && (() => {
-        const aM = myCol.members?.filter(m => m.status === 'active') ?? []; const tIn = aM.reduce((s, m) => s + (m.paidThisRound ?? 0), 0); const tPot = myCol.amount * aM.length; return (<motion.div variants={vIn} style={{ background: `${C.gold}12`, border: `1px solid ${C.goldD}`, borderRadius: 14, padding: '14px 18px', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 13, flexWrap: 'wrap' }}>
-          <span style={{ fontSize: 30 }}>🎯</span><div style={{ flex: 1, minWidth: 160 }}><div style={{ fontSize: 14.5, fontWeight: 900, color: C.gold }}>You're collecting this round!</div><div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>{myCol.name} · {fmts(tIn)}/{fmts(tPot)} paid in</div><div style={{ marginTop: 6 }}><Bar val={tIn} max={tPot} color={C.gold} h={5} /></div></div>
+        const aM = myCol.members?.filter(m => m.status === 'active') ?? []; const tIn = aM.reduce((s, m) => s + (m.paidThisRound ?? 0), 0); const tPot = myCol.amount * Math.max(0, aM.length - 1); return (<motion.div variants={vIn} style={{ background: `${C.gold}12`, border: `1px solid ${C.goldD}`, borderRadius: 14, padding: '14px 18px', marginBottom: 16, display: 'flex', alignItems: 'center', gap: 13, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 30 }}>🎯</span><div style={{ flex: 1, minWidth: 160 }}><div style={{ fontSize: 14.5, fontWeight: 900, color: C.gold }}>You&apos;re collecting this round!</div><div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>{myCol.name} · {fmts(tIn)}/{fmts(tPot)} paid in</div><div style={{ marginTop: 6 }}><Bar val={tIn} max={tPot} color={C.gold} h={5} /></div></div>
           <Link href={`/groups/${myCol.id}`}><Btn sm v="gold">View →</Btn></Link>
         </motion.div>)
       })()}
@@ -67,14 +67,14 @@ export default function HomePage() {
       {unread.length > 0 && <motion.div variants={vIn} style={{ background: `${C.teal}09`, border: `1px solid ${C.tealD}`, borderRadius: 13, padding: '13px 16px', marginBottom: 18 }}>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 9 }}>
           <div style={{ fontSize: 13, fontWeight: 800, color: C.text }}>🔔 {unread.length} new notification{unread.length > 1 ? 's' : ''}</div>
-          <span style={{ fontSize: 12, color: C.teal, cursor: 'pointer', fontWeight: 700 }} onClick={() => markRead('all')}>Mark all read</span>
+          <button type="button" style={{ background: 'none', border: 'none', fontSize: 12, color: C.teal, cursor: 'pointer', fontWeight: 700, fontFamily: 'inherit' }} onClick={() => markRead('all')}>Mark all read</button>
         </div>
         {unread.slice(0, 3).map(n => <div key={n.id} onClick={() => markRead(n.id)} style={{ fontSize: 13, color: C.sub, padding: '6px 0', borderTop: `1px solid ${C.border}`, cursor: 'pointer', lineHeight: 1.5 }}><strong style={{ color: C.text }}>{n.title}</strong> — {n.body}</div>)}
       </motion.div>}
 
-      <motion.div variants={vIn} style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 11, marginBottom: 22 }}>
-        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 13, padding: '15px 17px' }}><div style={{ fontSize: 10, color: C.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Total Saved</div><div style={{ fontSize: 30, fontWeight: 900, color: C.teal, fontFamily: FD, margin: '3px 0', letterSpacing: '-.02em' }}>{fmts(user.totalContributed)}</div><div style={{ fontSize: 12, color: C.sub }}>across {groups.length} group{groups.length !== 1 ? 's' : ''}</div></div>
-        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 13, padding: '15px 17px' }}><div style={{ fontSize: 10, color: C.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Trust Score</div><div style={{ fontSize: 30, fontWeight: 900, color: tCol(user.trustScore), fontFamily: FD, margin: '3px 0' }}>{user.trustScore}</div><div style={{ fontSize: 12, color: tCol(user.trustScore), fontWeight: 700 }}>{tLbl(user.trustScore)}</div></div>
+      <motion.div variants={vIn} className="stat-grid" style={{ display: 'grid', gridTemplateColumns: '2fr 1fr', gap: 11, marginBottom: 22 }}>
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 13, padding: '15px 17px' }}><div style={{ fontSize: 10, color: C.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Total Contributed</div><div style={{ fontSize: 30, fontWeight: 900, color: C.teal, fontFamily: FD, margin: '3px 0', letterSpacing: '-.02em' }}>{fmts(user.totalContributed)}</div><div style={{ fontSize: 12, color: C.sub }}>across {groups.length} group{groups.length !== 1 ? 's' : ''}</div></div>
+        <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 13, padding: '15px 17px' }}><div style={{ fontSize: 10, color: C.muted, textTransform: 'uppercase', letterSpacing: '.07em' }}>Trust Score</div>{user.totalPayments > 0 ? <><div style={{ fontSize: 30, fontWeight: 900, color: tCol(user.trustScore), fontFamily: FD, margin: '3px 0' }}>{user.trustScore}</div><div style={{ fontSize: 12, color: tCol(user.trustScore), fontWeight: 700 }}>{tLbl(user.trustScore)}</div></> : <><div style={{ fontSize: 30, fontWeight: 900, color: C.sub, fontFamily: FD, margin: '3px 0' }}>New</div><div style={{ fontSize: 12, color: C.sub, fontWeight: 700 }}>No payments yet</div></>}</div>
       </motion.div>
 
       <motion.div variants={vIn} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 13, flexWrap: 'wrap', gap: 8 }}>
@@ -102,7 +102,7 @@ export default function HomePage() {
               <div style={{ display: 'flex', flexDirection: 'column', alignItems: 'flex-end', gap: 4 }}><Tag c={stC}>{g.cycleStatus === 'active' ? `R${g.currentRound}/${aM.length}` : g.cycleStatus === 'filling' ? `${aM.length}/${g.maxMembers} filled` : 'Complete'}</Tag>{isCol && <Tag c={C.gold} sm>🎯 Your turn</Tag>}</div>
             </div>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
-              <div style={{ fontSize: 12, color: C.muted }}>Pot: <strong style={{ color: C.text }}>{fmts(g.amount * aM.length)}</strong></div>
+              <div style={{ fontSize: 12, color: C.muted }}>Pot: <strong style={{ color: C.text }}>{fmts(g.amount * Math.max(0, aM.length - 1))}</strong></div>
               <div style={{ fontSize: 12, color: C.muted }}>My pos: <strong style={{ color: C.text }}>#{me?.position ?? '—'}</strong></div>
               {g.cycleStatus === 'active' && <div style={{ fontSize: 12, color: C.muted }}>{paid}/{Math.max(0, aM.length - 1)} paid</div>}
             </div>
@@ -111,8 +111,8 @@ export default function HomePage() {
       })}
 
       {!user.isPremium && groups.length > 0 && <motion.div variants={vIn} style={{ background: C.premBg, border: `1px solid ${C.premBdr}`, borderRadius: 14, padding: 18, marginTop: 20, display: 'flex', alignItems: 'center', gap: 13, flexWrap: 'wrap' }}>
-        <span style={{ fontSize: 28 }}>⭐</span><div style={{ flex: 1 }}><div style={{ fontSize: 14.5, fontWeight: 900, color: C.gold }}>Upgrade to Premium</div><div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>Early withdrawals · AI advisor · Advanced analytics</div></div>
-        <Btn sm v="premium" onClick={() => setModal('premium')}>Upgrade — $9.99/mo</Btn>
+        <span style={{ fontSize: 28 }}>⭐</span><div style={{ flex: 1 }}><div style={{ fontSize: 14.5, fontWeight: 900, color: C.gold }}>Upgrade to Premium</div><div style={{ fontSize: 12, color: C.sub, marginTop: 2 }}>Early withdrawals · 0% payout fee · AI advisor</div></div>
+        <Btn sm v="premium" onClick={() => setModal('premium')}>Upgrade — GH₵49/mo</Btn>
       </motion.div>}
 
       <AnimatePresence>
@@ -120,8 +120,12 @@ export default function HomePage() {
         {modal === 'premium' && <PremiumModal onClose={() => setModal(null)} />}
         {modal === 'link-phone' && <PhoneLinkModal onClose={() => setModal(null)} />}
         {modal === 'join' && <Modal title="Join by Invite Code" sub="Enter the code shared by the group admin" onClose={() => setModal(null)}>
-          <div style={{ marginBottom: 16 }}><Inp value={joinCode} onChange={v => setJCode(v.toUpperCase())} placeholder="e.g. A1B2C3D4" style={{ fontFamily: "'JetBrains Mono',monospace", letterSpacing: '.1em' }} /></div>
-          <Btn full loading={joining} disabled={joinCode.length < 6} onClick={() => { joinByCode(joinCode); setModal(null) }}>Join Group</Btn>
+          <div style={{ marginBottom: 14 }}><Inp value={joinCode} onChange={v => setJCode(v.toUpperCase())} placeholder="e.g. A1B2C3D4" ariaLabel="Invite code" style={{ fontFamily: "'JetBrains Mono',monospace", letterSpacing: '.1em' }} /></div>
+          <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
+            <input type="checkbox" checked={joinConfirm} onChange={e => setJoinConfirm(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
+            <span>I understand joining is a financial commitment: I will owe the group contribution every round and any collateral the group requires.</span>
+          </label>
+          <Btn full loading={joining} disabled={joinCode.length < 6 || !joinConfirm} onClick={() => { joinByCode(joinCode, { onSuccess: () => setModal(null) }) }}>Confirm &amp; Join Group</Btn>
         </Modal>}
       </AnimatePresence>
     </motion.div>

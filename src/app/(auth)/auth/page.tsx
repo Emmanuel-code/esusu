@@ -1,34 +1,37 @@
 'use client'
 import { useState, useEffect, useRef } from 'react'
 import { useRouter } from 'next/navigation'
-import { useSendOtp, useVerifyOtp, useLogin, useSignup, useGoogleLogin } from '@/hooks'
+import { useSendOtp, useVerifyOtp, useLogin, useSignup, useGoogleLogin, useForgotPassword, normalizeGhanaPhone, GHANA_CC, syncTokenFromCookie } from '@/hooks'
+import Link from 'next/link'
 import { token } from '@/lib/api'
 
-const C = { bg: '#07090f', card: '#111827', sf: '#0c0f1c', border: '#1e2a3a', teal: '#00c9a7', gold: '#f5a623', text: '#e8ecff', sub: '#7a8aaa', muted: '#2e3a4e', red: '#ff4d6d', borderHi: '#2c3a4a', orange: '#ff8c42' }
+const C = { bg: '#07090f', card: '#111827', sf: '#0c0f1c', border: '#1e2a3a', teal: '#00c9a7', gold: '#f5a623', text: '#e8ecff', sub: '#7a8aaa', muted: '#94a8cc', red: '#ff4d6d', borderHi: '#2c3a4a', orange: '#ff8c42' }
 const FD = "'Playfair Display',Georgia,serif"; const FM = "'JetBrains Mono',monospace"
-const CCS = [{ c: '+233', f: '🇬🇭', n: 'Ghana' }, { c: '+234', f: '🇳🇬', n: 'Nigeria' }, { c: '+254', f: '🇰🇪', n: 'Kenya' }, { c: '+225', f: '🇨🇮', n: "Côte d'Ivoire" }, { c: '+221', f: '🇸🇳', n: 'Senegal' }, { c: '+237', f: '🇨🇲', n: 'Cameroon' }, { c: '+27', f: '🇿🇦', n: 'South Africa' }, { c: '+255', f: '🇹🇿', n: 'Tanzania' }]
 
 export default function AuthPage() {
   const router = useRouter()
-  const [mode, setMode] = useState<'login' | 'signup' | 'phone'>('login')
+  const [mode, setMode] = useState<'login' | 'signup' | 'phone' | 'forgot'>('login')
+  const [consent, setConsent] = useState(false)
+  const [notice, setNotice] = useState('')
   const [step, setStep] = useState<'input' | 'otp'>('input')
   
   // Email states
   const [email, setEmail] = useState(''); const [password, setPassword] = useState(''); const [name, setName] = useState('')
   
   // Phone states
-  const [phone, setPhone] = useState(''); const [cc, setCC] = useState('+233')
+  const [phone, setPhone] = useState(''); const cc = GHANA_CC
   const [otp, setOtp] = useState(Array(6).fill('')); const [err, setErr] = useState(''); const [cd, setCd] = useState(0)
   
   const refs = useRef<(HTMLInputElement | null)[]>([])
   const sendOtp = useSendOtp(); const verifyOtp = useVerifyOtp()
   const login = useLogin(); const signup = useSignup()
   const googleLogin = useGoogleLogin()
+  const forgot = useForgotPassword()
 
   const getInviteCode = () => typeof window !== 'undefined' ? new URLSearchParams(window.location.search).get('invite') : null
 
   useEffect(() => { 
-    if (token.get()) {
+    if (syncTokenFromCookie()) {
       const invite = getInviteCode()
       router.replace(invite ? `/join/${invite}` : '/home') 
     }
@@ -43,6 +46,7 @@ export default function AuthPage() {
       if (res.error) setErr(res.error)
       else router.replace(getInviteCode() ? `/join/${getInviteCode()}` : '/home')
     } else {
+      if (!consent) { setErr('Please agree to the Terms and Privacy Policy to create an account'); return }
       const res = await signup.mutateAsync({ email, password, name })
       if (res.error) setErr(res.error)
       else router.replace(getInviteCode() ? `/join/${getInviteCode()}` : '/home')
@@ -50,7 +54,8 @@ export default function AuthPage() {
   }
 
   const handleSend = async () => {
-    const d = phone.replace(/\D/g, ''); if (d.length < 7) { setErr('Enter a valid phone number'); return }
+    const d = normalizeGhanaPhone(phone); if (!d) { setErr('Enter a valid Ghana number, e.g. 024 000 0000'); return }
+    if (!consent) { setErr('Please agree to the Terms and Privacy Policy to continue'); return }
     setErr(''); const { error } = await sendOtp.mutateAsync({ phone: d, cc })
     if (error) { setErr(String(error)); return }
     setStep('otp'); setCd(60); setOtp(Array(6).fill('')); setTimeout(() => refs.current[0]?.focus(), 120)
@@ -58,22 +63,35 @@ export default function AuthPage() {
 
   const handleVerify = async (digits = otp) => {
     if (digits.join('').length < 6) { setErr('Enter the 6-digit code'); return }
-    setErr(''); const { error } = await verifyOtp.mutateAsync({ phone: phone.replace(/\D/g, ''), cc, code: digits.join('') })
+    setErr(''); const national = normalizeGhanaPhone(phone); if (!national) { setErr('Enter a valid Ghana number'); return }
+    const { error } = await verifyOtp.mutateAsync({ phone: national, cc, code: digits.join('') })
     if (error) { setErr(String(error)); return }
     router.replace(getInviteCode() ? `/join/${getInviteCode()}` : '/home')
   }
 
-  const handleOtpChange = (v: string, i: number) => {
-    const d = v.replace(/\D/g, '').slice(-1); const n = [...otp]; n[i] = d; setOtp(n); setErr('')
-    if (d && i < 5) refs.current[i + 1]?.focus()
+  const fillOtp = (raw: string, start = 0) => {
+    const digits = raw.replace(/\D/g, '').slice(0, 6 - start)
+    if (!digits) return
+    const n = [...otp]
+    digits.split('').forEach((d, k) => { n[start + k] = d })
+    setOtp(n); setErr('')
+    refs.current[Math.min(5, start + digits.length)]?.focus()
     if (n.every(x => x)) setTimeout(() => handleVerify(n), 80)
+  }
+  const handleForgot = async () => {
+    setErr(''); setNotice('')
+    if (!email.includes('@')) { setErr('Enter your account email address'); return }
+    try {
+      await forgot.mutateAsync(email.trim())
+      setNotice('If an account exists for that email, a password reset link has been sent. Check your inbox.')
+    } catch (e: any) { setErr(e?.message || 'Could not send reset email. Please try again.') }
   }
 
   const handleKeyDown = (e: React.KeyboardEvent, i: number) => { if (e.key === 'Backspace' && !otp[i] && i > 0) refs.current[i - 1]?.focus() }
 
   const Dots = () => <span style={{ display: 'flex', gap: 3 }}>{[0, 1, 2].map(i => <span key={i} style={{ width: 5, height: 5, borderRadius: '50%', background: 'currentColor', animation: `pulse .8s ${i * .2}s infinite` }} />)}</span>
 
-  const isPending = login.isPending || signup.isPending || sendOtp.isPending || verifyOtp.isPending
+  const isPending = login.isPending || signup.isPending || sendOtp.isPending || verifyOtp.isPending || forgot.isPending
 
   return (
     <div style={{ minHeight: '100vh', background: C.bg, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
@@ -94,35 +112,55 @@ export default function AuthPage() {
           {/* Tabs */}
           <div style={{ display: 'flex', background: C.sf, borderRadius: 12, padding: 4, marginBottom: 24 }}>
             {(['login', 'signup', 'phone'] as const).map(t => (
-              <button key={t} onClick={() => { setMode(t); setErr(''); setStep('input') }} style={{ flex: 1, padding: '9px 4px', border: 'none', borderRadius: 9, background: mode === t ? C.card : 'transparent', color: mode === t ? C.text : C.muted, fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all .2s', boxShadow: mode === t ? `0 2px 8px rgba(0,0,0,.3), 0 0 0 1px ${C.borderHi}` : '' }}>
+              <button key={t} aria-pressed={mode === t} onClick={() => { setMode(t); setErr(''); setNotice(''); setStep('input') }} style={{ flex: 1, padding: '9px 4px', border: 'none', borderRadius: 9, background: mode === t ? C.card : 'transparent', color: mode === t ? C.text : C.sub, fontSize: 13, fontWeight: 700, cursor: 'pointer', transition: 'all .2s', boxShadow: mode === t ? `0 2px 8px rgba(0,0,0,.3), 0 0 0 1px ${C.borderHi}` : '' }}>
                 {t === 'phone' ? 'Phone' : t.charAt(0).toUpperCase() + t.slice(1)}
               </button>
             ))}
           </div>
 
-          {mode !== 'phone' ? (
+          {mode === 'forgot' ? (
+            <div style={{ animation: 'fadeIn .3s ease' }}>
+              <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Reset your password</h1>
+              <p style={{ fontSize: 13, color: C.sub, marginBottom: 20 }}>Enter your account email and we will send a reset link.</p>
+              <div style={{ marginBottom: 16 }}>
+                <label htmlFor="auth-email" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Email Address</label>
+                <input id="auth-email" autoComplete="email" type="email" value={email} onChange={e => setEmail(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleForgot()} placeholder="john@example.com" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
+              </div>
+              {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
+              {notice && <div role="status" style={{ color: C.teal, fontSize: 12.5, marginBottom: 16, padding: '10px 14px', background: `${C.teal}12`, borderRadius: 10, border: `1px solid ${C.teal}22`, lineHeight: 1.6 }}>{notice}</div>}
+              <button onClick={handleForgot} disabled={isPending || !email} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: 'pointer', opacity: isPending || !email ? 0.6 : 1, marginBottom: 14 }}>Send reset link</button>
+              <button onClick={() => { setMode('login'); setErr(''); setNotice('') }} style={{ width: '100%', background: 'none', border: 'none', color: C.teal, fontSize: 13, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>Back to sign in</button>
+            </div>
+          ) : mode !== 'phone' ? (
             <div style={{ animation: 'fadeIn .3s ease' }}>
               <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>{mode === 'login' ? 'Welcome back' : 'Create an account'}</h1>
               <p style={{ fontSize: 13, color: C.sub, marginBottom: 20 }}>Secure access with your email address</p>
 
               {mode === 'signup' && (
                 <div style={{ marginBottom: 16 }}>
-                  <div style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Full Name</div>
-                  <input value={name} onChange={e => setName(e.target.value)} placeholder="e.g. John Doe" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 14, outline: 'none' }} />
+                  <label htmlFor="auth-name" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Full Name</label>
+                  <input id="auth-name" autoComplete="name" value={name} onChange={e => setName(e.target.value)} placeholder="e.g. John Doe" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
                 </div>
               )}
 
               <div style={{ marginBottom: 16 }}>
-                <div style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Email Address</div>
-                <input type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="john@example.com" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 14, outline: 'none' }} />
+                <label htmlFor="auth-email" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Email Address</label>
+                <input id="auth-email" autoComplete="email" type="email" value={email} onChange={e => setEmail(e.target.value)} placeholder="john@example.com" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
               </div>
 
               <div style={{ marginBottom: 20 }}>
-                <div style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Password</div>
-                <input type="password" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleEmailAuth()} placeholder="••••••••" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 14, outline: 'none' }} />
+                <label htmlFor="auth-password" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Password</label>
+                <input id="auth-password" autoComplete={mode === 'signup' ? 'new-password' : 'current-password'} type="password" value={password} onChange={e => setPassword(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleEmailAuth()} placeholder="••••••••" style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
               </div>
 
-              {err && <div style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
+              {mode === 'login' && <div style={{ textAlign: 'right', marginTop: -8, marginBottom: 14 }}><button type="button" onClick={() => { setMode('forgot'); setErr(''); setNotice('') }} style={{ background: 'none', border: 'none', color: C.teal, fontSize: 12.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit', padding: 0 }}>Forgot password?</button></div>}
+              {mode === 'signup' && (
+                <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
+                  <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
+                  <span>I agree to the <Link href="/terms" style={{ color: C.teal, fontWeight: 700 }}>Terms</Link> and <Link href="/privacy" style={{ color: C.teal, fontWeight: 700 }}>Privacy Policy</Link>.</span>
+                </label>
+              )}
+              {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
 
               <button onClick={handleEmailAuth} disabled={isPending || !email || !password} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: isPending || !email || !password ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !email || !password ? 0.6 : 1, transition: 'transform .1s active:scale(0.98)', marginBottom: 16 }}>
                 {isPending ? <Dots /> : mode === 'login' ? 'Sign In →' : 'Create Account →'}
@@ -162,24 +200,20 @@ export default function AuthPage() {
                     </div>
                   ) : (
                     <>
-                      <div style={{ marginBottom: 14 }}>
-                        <div style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Country</div>
-                        <div style={{ position: 'relative' }}>
-                          <select value={cc} onChange={e => setCC(e.target.value)} style={{ width: '100%', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, padding: '11px 13px', color: C.text, fontSize: 14, outline: 'none', appearance: 'none' }}>
-                            {CCS.map(c => <option key={c.c} value={c.c}>{c.f} {c.n} ({c.c})</option>)}
-                          </select>
-                        </div>
-                      </div>
-
+                      <p style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6, marginBottom: 14 }}>Ghana numbers only for now — Susu is starting in Ghana.</p>
                   <div style={{ marginBottom: 20 }}>
-                    <div style={{ fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Phone Number</div>
+                    <label htmlFor="auth-phone" style={{ display: 'block', fontSize: 11, color: C.sub, textTransform: 'uppercase', letterSpacing: '.07em', marginBottom: 5, fontWeight: 700 }}>Ghana Phone Number</label>
                     <div style={{ display: 'flex', alignItems: 'center', background: C.sf, border: `1.5px solid ${C.border}`, borderRadius: 10, overflow: 'hidden' }}>
                       <span style={{ padding: '0 12px', fontSize: 13, color: C.sub, borderRight: `1px solid ${C.border}`, lineHeight: '44px' }}>{cc}</span>
-                      <input type="tel" value={phone} onChange={e => setPhone(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSend()} placeholder="24 000 0000" style={{ flex: 1, background: 'transparent', border: 'none', padding: '11px 13px', color: C.text, fontSize: 14, outline: 'none' }} />
+                      <input id="auth-phone" autoComplete="tel" type="tel" value={phone} onChange={e => setPhone(e.target.value)} onKeyDown={e => e.key === 'Enter' && handleSend()} placeholder="24 000 0000" style={{ flex: 1, background: 'transparent', border: 'none', padding: '11px 13px', color: C.text, fontSize: 16, outline: 'none' }} />
                     </div>
                   </div>
 
-                  {err && <div style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
+                  <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
+                    <input type="checkbox" checked={consent} onChange={e => setConsent(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
+                    <span>I agree to the <Link href="/terms" style={{ color: C.teal, fontWeight: 700 }}>Terms</Link> and <Link href="/privacy" style={{ color: C.teal, fontWeight: 700 }}>Privacy Policy</Link>.</span>
+                  </label>
+                  {err && <div role="alert" style={{ color: C.red, fontSize: 12, marginBottom: 16, padding: '10px 14px', background: `${C.red}12`, borderRadius: 10, border: `1px solid ${C.red}22` }}>{err}</div>}
 
                   <button onClick={handleSend} disabled={isPending || !phone} style={{ width: '100%', background: `linear-gradient(135deg,${C.teal},#009e85)`, color: C.bg, border: 'none', borderRadius: 11, padding: '12px 20px', fontSize: 14, fontWeight: 800, cursor: isPending || !phone ? 'not-allowed' : 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 6, opacity: isPending || !phone ? 0.6 : 1 }}>
                     {isPending ? <Dots /> : 'Send OTP Code →'}
@@ -190,10 +224,10 @@ export default function AuthPage() {
           ) : (
                 <>
                   <h1 style={{ fontSize: 19, fontWeight: 900, color: C.text, fontFamily: FD, marginBottom: 6 }}>Verify Number</h1>
-                  <p style={{ fontSize: 13, color: C.sub, marginBottom: 22 }}>Code sent to <strong style={{ color: C.text }}>{cc} {phone}</strong></p>
+                  <p style={{ fontSize: 13, color: C.sub, marginBottom: 22 }}>Code sent to <strong style={{ color: C.text }}>{cc} {normalizeGhanaPhone(phone) ?? phone}</strong></p>
                   
                   <div style={{ display: 'flex', gap: 8, justifyContent: 'center', marginBottom: 24 }}>
-                    {otp.map((d, i) => <input key={i} ref={el => { refs.current[i] = el }} value={d} onChange={e => handleOtpChange(e.target.value, i)} onKeyDown={e => handleKeyDown(e, i)} maxLength={1} type="text" inputMode="numeric"
+                    {otp.map((d, i) => <input key={i} ref={el => { refs.current[i] = el }} value={d} aria-label={`Code digit ${i + 1}`} autoComplete={i === 0 ? 'one-time-code' : 'off'} onChange={e => fillOtp(e.target.value, i)} onPaste={e => { e.preventDefault(); fillOtp(e.clipboardData.getData('text'), 0) }} onKeyDown={e => handleKeyDown(e, i)} maxLength={6} type="text" inputMode="numeric"
                       style={{ width: 48, height: 58, textAlign: 'center', background: C.sf, border: `2px solid ${d ? C.teal : C.border}`, borderRadius: 14, color: C.text, fontSize: 24, fontWeight: 900, outline: 'none', fontFamily: FM, transition: 'all .2s', boxShadow: d ? `0 0 15px rgba(0,201,167,.25)` : '' }} />)}
                   </div>
 
@@ -203,7 +237,7 @@ export default function AuthPage() {
                     {isPending ? <Dots /> : 'Verify & Sign In'}
                   </button>
                   <div style={{ textAlign: 'center', marginTop: 18, fontSize: 12.5, color: C.sub }}>
-                    {cd > 0 ? <span>Resend in <strong style={{ color: C.teal }}>{cd}s</strong></span> : <span onClick={handleSend} style={{ color: C.teal, cursor: 'pointer', fontWeight: 700 }}>Resend code</span>}
+                    {cd > 0 ? <span>Resend in <strong style={{ color: C.teal }}>{cd}s</strong></span> : <button type="button" onClick={handleSend} style={{ background: 'none', border: 'none', color: C.teal, cursor: 'pointer', fontWeight: 700, fontFamily: 'inherit', fontSize: 12.5 }}>Resend code</button>}
                   </div>
                 </>
               )}
@@ -211,8 +245,10 @@ export default function AuthPage() {
           )}
         </div>
         
-        <p style={{ textAlign: 'center', marginTop: 24, fontSize: 11, color: C.muted, textTransform: 'uppercase', letterSpacing: '.1em' }}>
-          🛡️ Secure · End-to-End Encrypted · Susu v2.0
+        <p style={{ textAlign: 'center', marginTop: 24, fontSize: 12, color: C.sub }}>
+          <Link href="/privacy" style={{ color: C.sub }}>Privacy</Link>{' · '}
+          <Link href="/terms" style={{ color: C.sub }}>Terms</Link>{' · '}
+          <Link href="/support" style={{ color: C.sub }}>Support</Link>
         </p>
       </div>
 

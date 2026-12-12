@@ -3,7 +3,7 @@ import { useAdminOverview } from '@/hooks'
 import { Spin } from '@/components/ui'
 import { useRouter } from 'next/navigation'
 
-const C = { card: '#111827', border: '#1e2a3a', teal: '#00c9a7', text: '#e8ecff', sub: '#7a8aaa', muted: '#2e3a4e', gold: '#f5a623' }
+const C = { card: '#111827', border: '#1e2a3a', teal: '#00c9a7', text: '#e8ecff', sub: '#7a8aaa', muted: '#94a8cc', gold: '#f5a623' }
 
 function MetricCard({ title, val, icon, sub, color = C.teal }: { title: string; val: string | number; icon: string; sub?: string; color?: string }) {
   return (
@@ -41,7 +41,9 @@ function LogEntry({ log }: { log: any }) {
 import { APP_MODE } from '@/lib/env'
 
 export default function AdminOverviewPage() {
-  const { data, isLoading, error } = useAdminOverview()
+  const { data: raw, isLoading, error } = useAdminOverview()
+  // API returns revenue too; lib type omits it (backend-owned)
+  const data = raw as typeof raw & { revenue: { total: number; commission: number; premium: number } } | undefined
   const router = useRouter()
 
   if (isLoading) return <div style={{ padding: 40, textAlign: 'center' }}><Spin size={40} /></div>
@@ -57,20 +59,21 @@ export default function AdminOverviewPage() {
               {APP_MODE}
             </div>
           </div>
-          <p style={{ color: C.sub, marginTop: 4 }}>Real-time metrics across all active Susu clusters.</p>
+          <p style={{ color: C.sub, marginTop: 4 }}>Metrics across all Susu groups, refreshed periodically.</p>
         </div>
       </div>
 
       {/* Metrics Grid */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 20, marginBottom: 40 }}>
+      <div className="stat-grid" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 20, marginBottom: 40 }}>
         <MetricCard title="System Liquidity" val={`GHS ${data.totalLiquidity.toLocaleString()}`} icon="💰" color="#22d17a" sub="Total successful contributions" />
         <MetricCard title="Platform Revenue" val={`GHS ${data.revenue.total.toLocaleString()}`} icon="🔥" color={C.gold} sub={`${((data.revenue.commission / (data.revenue.total || 1)) * 100).toFixed(0)}% from commissions`} />
         <MetricCard title="Premium Income" val={`GHS ${data.revenue.premium.toLocaleString()}`} icon="⭐" color="#a78bfa" />
         <MetricCard title="Total Users" val={data.totalUsers} icon="👥" color={C.teal} />
+        <MetricCard title="Active Groups" val={data.activeGroups} icon="◈" color={C.teal} />
         
-        <div onClick={() => router.push('/admin/verify')} style={{ gridColumn: 'span 2', cursor: 'pointer', transition: 'transform 0.2s', ':hover': { transform: 'translateY(-2px)' } } as any}>
-          <MetricCard title="Pending Review" val={data.pendingVerifications} icon="🛡️" color={data.pendingVerifications > 0 ? '#ff8c42' : C.sub} sub="Requires developer action" />
-        </div>
+        <button type="button" onClick={() => router.push('/admin/verify')} aria-label="Review pending verifications" style={{ gridColumn: 'span 2', cursor: 'pointer', background: 'none', border: 'none', padding: 0, textAlign: 'left', fontFamily: 'inherit' }}>
+          <MetricCard title="Pending Review" val={data.pendingVerifications} icon="🛡️" color={data.pendingVerifications > 0 ? '#ff8c42' : C.sub} sub="ID documents awaiting manual review" />
+        </button>
       </div>
 
       {/* Recent Activity */}

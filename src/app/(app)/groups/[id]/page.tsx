@@ -10,7 +10,7 @@ import type { GroupMember } from '@/types'
 
 import { motion, AnimatePresence } from 'framer-motion'
 
-const C={teal:'#00c9a7',tealD:'#003d32',gold:'#f5a623',goldD:'#3d2800',green:'#22d17a',greenD:'#052e1a',red:'#ff4d6d',redD:'#3d0010',orange:'#ff8c42',blue:'#4d9fff',purple:'#a78bfa',text:'#e8ecff',sub:'#7a8aaa',muted:'#2e3a4e',card:'#111827',border:'#1e2a3a',borderHi:'#2a3a52',sf:'#0c0f1c',premBg:'#1a1000',premBdr:'rgba(245,166,35,.22)'}
+const C={teal:'#00c9a7',tealD:'#003d32',gold:'#f5a623',goldD:'#3d2800',green:'#22d17a',greenD:'#052e1a',red:'#ff4d6d',redD:'#3d0010',orange:'#ff8c42',blue:'#4d9fff',purple:'#a78bfa',text:'#e8ecff',sub:'#7a8aaa',muted:'#94a8cc',card:'#111827',border:'#1e2a3a',borderHi:'#2a3a52',sf:'#0c0f1c',premBg:'#1a1000',premBdr:'rgba(245,166,35,.22)'}
 const FD="'Playfair Display',Georgia,serif";const FM="'JetBrains Mono',monospace"
 const fmts=(n:number)=>`GHS ${Number(n).toLocaleString('en-GH',{maximumFractionDigits:0})}`
 const tCol=(s:number)=>s>=85?C.green:s>=65?C.gold:C.red
@@ -28,7 +28,7 @@ const vCont: any = {
   on: { opacity: 1, transition: { staggerChildren: 0.08 } }
 }
 
-type MS = null | 'invite' | 'premium' | 'complete' | { t: 'pay'; m: GroupMember } | { t: 'wd'; m: GroupMember } | { t: 'exit'; m: GroupMember } | 'link-phone'
+type MS = null | 'invite' | 'premium' | 'complete' | 'collateral' | 'latefee' | { t: 'pay'; m: GroupMember } | { t: 'wd'; m: GroupMember } | { t: 'exit'; m: GroupMember } | 'link-phone'
 
 export default function GroupPage() {
   const {id}=useParams() as {id:string}; const {user, addToast}=useStore()
@@ -41,10 +41,13 @@ export default function GroupPage() {
 
   const me=group.members?.find(m=>m.userId===user?.id); const actives=group.members?.filter(m=>m.status==='active'&&!m.waitlist)??[]
   const collector=actives.find(m=>m.position===group.currentRound); const isCol=collector?.userId===user?.id; const isAdmin=group.createdBy===user?.id
-  const totalPot=group.amount*actives.length; const totalIn=actives.reduce((s,m)=>s+(m.paidThisRound??0),0)
+  const totalPot=group.amount*Math.max(0,actives.length-1); const totalIn=actives.reduce((s,m)=>s+(m.paidThisRound??0),0)
   const paidFull=actives.filter(m=>m.id!==collector?.id&&(m.paidThisRound??0)>=group.amount).length
   const withdrawn=collector?.withdrawals?.reduce((s,w)=>s+w.amount,0)??0
   const currentRound=group.rounds?.find(r=>r.roundNumber===group.currentRound)
+  const myContrib=currentRound?.contributions?.find(c=>c.memberId===me?.id)
+  const lateFeeDue=Number(myContrib?.lateFeeApplied??0)
+  const collateralDue=!!me&&!me.collateralPaid&&group.collateral>0&&group.cycleStatus==='filling'
   const ini=(name?:string|null)=>(name??'??').slice(0,2).toUpperCase()
 
   const openAction = (type: MS) => {
@@ -80,8 +83,18 @@ export default function GroupPage() {
         }}>Copy Share Link</Btn>
       </motion.div>}
 
+      {collateralDue&&<motion.div variants={vIn} style={{background:`${C.gold}10`,border:`1px solid ${C.goldD}`,borderRadius:13,padding:'15px 18px',marginBottom:18,display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
+        <span style={{fontSize:28}} aria-hidden="true">🔐</span>
+        <div style={{flex:1,minWidth:180}}><div style={{fontSize:14,fontWeight:800,color:C.gold,marginBottom:3}}>Collateral payment needed</div><div style={{fontSize:12,color:C.sub,lineHeight:1.55}}>Pay {fmts(group.collateral)} collateral to secure your spot. The cycle cannot start until every member has paid.</div></div>
+        <Btn sm v="gold" onClick={()=>openAction('collateral')}>Pay Collateral {fmts(group.collateral)}</Btn>
+      </motion.div>}
+      {group.cycleStatus==='active'&&lateFeeDue>0&&me&&<motion.div variants={vIn} style={{background:`${C.red}0c`,border:`1px solid ${C.redD}`,borderRadius:13,padding:'15px 18px',marginBottom:18,display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
+        <span style={{fontSize:28}} aria-hidden="true">⏰</span>
+        <div style={{flex:1,minWidth:180}}><div style={{fontSize:14,fontWeight:800,color:C.red,marginBottom:3}}>Late fee outstanding</div><div style={{fontSize:12,color:C.sub,lineHeight:1.55}}>A late fee of {fmts(lateFeeDue)} has been applied to your Round {group.currentRound} contribution.</div></div>
+        <Btn sm v="danger" onClick={()=>openAction('latefee')}>Pay Late Fee {fmts(lateFeeDue)}</Btn>
+      </motion.div>}
       {group.cycleStatus==='active'&&<>
-        <motion.div variants={vIn} style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:9,marginBottom:16}}>
+        <motion.div variants={vIn} className="stat-grid" style={{display:'grid',gridTemplateColumns:'repeat(4,1fr)',gap:9,marginBottom:16}}>
           {[{l:'Total Pot',v:fmts(totalPot),c:C.teal},{l:'Collected',v:fmts(totalIn),c:C.green},{l:'Withdrawn',v:fmts(withdrawn),c:withdrawn?C.orange:C.muted},{l:'Paid Full',v:`${paidFull}/${Math.max(0,actives.length-1)}`,c:C.gold}].map(s=><div key={s.l} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:11,padding:'11px 13px'}}><div style={{fontSize:9.5,color:C.muted,textTransform:'uppercase',letterSpacing:'.07em',marginBottom:2}}>{s.l}</div><div style={{fontSize:19,fontWeight:900,color:s.c,fontFamily:FD}}>{s.v}</div></div>)}
         </motion.div>
         <motion.div variants={vIn} style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:12,padding:'13px 15px',marginBottom:14}}>
@@ -103,8 +116,8 @@ export default function GroupPage() {
 
       {group.cycleStatus==='complete'&&<motion.div variants={vIn} style={{background:`${C.green}0c`,border:`1px solid ${C.greenD}`,borderRadius:13,padding:20,marginBottom:18,textAlign:'center'}}><div style={{fontSize:36,marginBottom:8}}>🎉</div><div style={{fontSize:18,fontWeight:900,color:C.green,fontFamily:FD}}>Cycle Complete!</div><div style={{fontSize:13,color:C.sub,marginTop:4}}>All {actives.length} members have collected.</div></motion.div>}
 
-      <motion.div variants={vIn} style={{display:'flex',gap:2,background:C.sf,borderRadius:11,padding:4,marginBottom:16}}>
-        {(['members','payouts','activity'] as const).map(t=><button key={t} onClick={()=>setTab(t)} style={{flex:1,background:tab===t?C.card:'transparent',border:tab===t?`1px solid ${C.borderHi}`:'1px solid transparent',borderRadius:8,padding:'8px 4px',color:tab===t?C.text:C.muted,cursor:'pointer',fontSize:12,fontWeight:700,textTransform:'capitalize',fontFamily:'inherit',transition:'all .15s'}}>{t}</button>)}
+      <motion.div variants={vIn} role="tablist" aria-label="Group sections" style={{display:'flex',gap:2,background:C.sf,borderRadius:11,padding:4,marginBottom:16}}>
+        {(['members','payouts','activity'] as const).map(t=><button key={t} role="tab" aria-selected={tab===t} onClick={()=>setTab(t)} style={{flex:1,background:tab===t?C.card:'transparent',border:tab===t?`1px solid ${C.borderHi}`:'1px solid transparent',borderRadius:8,padding:'8px 4px',color:tab===t?C.text:C.muted,cursor:'pointer',fontSize:12,fontWeight:700,textTransform:'capitalize',fontFamily:'inherit',transition:'all .15s'}}>{t}</button>)}
       </motion.div>
 
       <motion.div variants={vIn}>
@@ -121,7 +134,7 @@ export default function GroupPage() {
                 <Avatar initials={ini(m.user?.name)} size={42} score={m.user?.trustScore} premium={m.isPremium} src={m.user?.avatarUrl??undefined}/>
                 <div style={{flex:1,minWidth:0}}>
                   <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',marginBottom:2}}><span style={{fontSize:14,fontWeight:800,color:C.text}}>{m.user?.name??'Member'}</span>{isC&&<Tag c={C.gold}>🎯 Collecting</Tag>}{m.isPremium&&!isC&&<Tag c={C.purple} sm>⭐</Tag>}{m.hasCollected&&!isC&&<Tag c={C.blue} sm>Collected</Tag>}</div>
-                  <div style={{fontSize:11,color:C.muted}}>#{m.position} · <span style={{color:tCol(m.user?.trustScore??80)}}>{tLbl(m.user?.trustScore??80)}</span> ({m.user?.trustScore??80})</div>
+                  <div style={{fontSize:11,color:C.muted}}>#{m.position} · {(m.user?.totalPayments??0)>0?<><span style={{color:tCol(m.user?.trustScore??0)}}>{tLbl(m.user?.trustScore??0)}</span> ({m.user?.trustScore})</>:<span style={{color:C.sub}}>New</span>}</div>
                   {!isC&&group.cycleStatus==='active'&&<div style={{marginTop:6}}><div style={{display:'flex',justifyContent:'space-between',fontSize:11.5,marginBottom:2}}><span style={{color:C.muted}}>Contribution</span><span style={{color:rem>0?C.gold:C.green,fontWeight:700}}>{fmts(m.paidThisRound??0)}/{fmts(group.amount)}{rem>0?` (${fmts(rem)} left)`:' ✓'}</span></div><Bar val={m.paidThisRound??0} max={group.amount} color={rem>0?C.gold:C.green}/></div>}
                   {isC&&mW>0&&<div style={{marginTop:4,fontSize:11.5,color:C.orange}}>Drawn: {fmts(mW)} · Remaining: {fmts(totalPot-mW)}</div>}
                 </div>
@@ -143,7 +156,7 @@ export default function GroupPage() {
           return <motion.div whileHover={{ x: 2 }} key={m.id} style={{display:'flex',alignItems:'center',gap:11,background:st==='current'?`${C.gold}05`:C.card,border:`1px solid ${st==='current'?C.goldD:C.border}`,borderRadius:11,padding:'11px 14px',marginBottom:7}}>
             <div style={{width:26,height:26,borderRadius:'50%',background:`${col}1e`,border:`1.5px solid ${col}35`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:11,fontWeight:900,color:col,flexShrink:0}}>{m.position}</div>
             <Avatar initials={ini(m.user?.name)} size={36} score={m.user?.trustScore} premium={m.isPremium}/>
-            <div style={{flex:1}}><div style={{fontSize:13,fontWeight:700,color:C.text}}>{m.user?.name??'Member'}{m.isPremium?' ⭐':''}</div><div style={{fontSize:11,color:C.muted}}>{st==='current'&&mW>0&&<span style={{color:C.orange}}>Drawn: {fmts(mW)} · </span>}Trust {m.user?.trustScore??80}</div></div>
+            <div style={{flex:1}}><div style={{fontSize:13,fontWeight:700,color:C.text}}>{m.user?.name??'Member'}{m.isPremium?' ⭐':''}</div><div style={{fontSize:11,color:C.muted}}>{st==='current'&&mW>0&&<span style={{color:C.orange}}>Drawn: {fmts(mW)} · </span>}{(m.user?.totalPayments??0)>0?`Trust ${m.user?.trustScore}`:'New member'}</div></div>
             <div style={{textAlign:'right'}}><div style={{fontSize:15,fontWeight:900,color:col,fontFamily:FD}}>{fmts(totalPot)}</div><Tag c={col} sm>{st==='done'?'Collected':st==='current'?'This Round':'Upcoming'}</Tag></div>
           </motion.div>
         })}</div>}
@@ -161,13 +174,15 @@ export default function GroupPage() {
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='pay'&&<PaymentFlow amount={group.amount-(modal.m.paidThisRound??0)} type="contribution" purpose={`Round ${group.currentRound} — ${group.name}`} groupId={group.id} roundId={currentRound?.id} contributionId={currentRound?.contributions?.find(c=>c.memberId===modal.m.id)?.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='wd'&&collector&&<WithdrawModal group={group} collector={modal.m} onClose={()=>setModal(null)}/>}
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='exit'&&<ExitModal group={group} member={modal.m} onClose={()=>setModal(null)}/>}
+        {modal==='collateral'&&me&&<PaymentFlow amount={group.collateral} type="collateral" purpose={`Collateral — ${group.name}`} groupId={group.id} memberId={me.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
+        {modal==='latefee'&&me&&currentRound&&<PaymentFlow amount={lateFeeDue} type="late_fee" purpose={`Late fee — ${group.name} Round ${group.currentRound}`} groupId={group.id} roundId={currentRound.id} contributionId={myContrib?.id} memberId={me.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
         {modal==='invite'&&<InviteModal group={group} onClose={()=>setModal(null)}/>}
         {modal==='premium'&&<PremiumModal onClose={()=>setModal(null)}/>}
         {modal==='link-phone'&&<PhoneLinkModal onClose={()=>setModal(null)}/>}
         {modal==='complete'&&currentRound&&<Modal title="Complete This Round?" sub={`Round ${group.currentRound} — ${collector?.user?.name??'collector'} collecting`} onClose={()=>setModal(null)}>
           <div style={{background:C.sf,borderRadius:11,padding:14,marginBottom:16,fontSize:13,color:C.sub,lineHeight:2.1}}>
             <div>Pot to disburse: <strong style={{color:C.green}}>{fmts(totalPot-withdrawn)}</strong></div><div>Paid in full: <strong style={{color:C.text}}>{paidFull}/{Math.max(0,actives.length-1)}</strong></div>
-            {paidFull<actives.length-1&&<div style={{color:C.orange}}>⚠ {actives.length-1-paidFull} member(s) haven't paid in full</div>}
+            {paidFull<actives.length-1&&<div style={{color:C.orange}}>⚠ {actives.length-1-paidFull} member(s) haven&apos;t paid in full</div>}
             {withdrawn>0&&<div>Early withdrawn: <strong style={{color:C.orange}}>{fmts(withdrawn)}</strong></div>}
           </div>
           <div style={{display:'flex',gap:8}}><Btn v="ghost" full onClick={()=>setModal(null)}>Cancel</Btn><Btn v="gold" full icon="→" loading={completing} onClick={()=>{completeRound(currentRound.id);setModal(null)}}>Complete & Advance</Btn></div>

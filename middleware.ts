@@ -1,14 +1,25 @@
 import { NextRequest, NextResponse } from 'next/server'
 
-const PUBLIC  = ['/auth', '/api/auth/send-otp', '/api/auth/verify-otp']
+// Public pages + unauthenticated API entry points. Everything else
+// needs a Bearer token (API) or the susu_token cookie (pages); the
+// route handlers themselves verify the token.
+const PUBLIC_PAGES = ['/auth', '/join', '/invite']
+const PUBLIC_API = [
+  '/api/auth/send-otp',
+  '/api/auth/verify-otp',
+  '/api/auth/login',
+  '/api/auth/signup',
+  '/api/payments/callback', // Paystack redirect; display-only handler
+]
 const WEBHOOK = ['/api/webhooks/', '/api/cron/']
-const STATIC  = ['/_next/', '/favicon', '/manifest', '/icon', '/apple', '/robots']
+const STATIC = ['/_next/', '/favicon', '/manifest', '/icon', '/apple', '/robots', '/sitemap']
 
 export function middleware(req: NextRequest) {
   const { pathname } = req.nextUrl
-  if (STATIC.some(p  => pathname.startsWith(p))) return NextResponse.next()
+  if (STATIC.some(p => pathname.startsWith(p))) return NextResponse.next()
   if (WEBHOOK.some(p => pathname.startsWith(p))) return NextResponse.next()
-  if (PUBLIC.some(p  => pathname === p || pathname.startsWith(p + '/'))) return NextResponse.next()
+  if (PUBLIC_API.some(p => pathname === p)) return NextResponse.next()
+  if (PUBLIC_PAGES.some(p => pathname === p || pathname.startsWith(p + '/'))) return NextResponse.next()
 
   if (pathname === '/') {
     const tok = req.cookies.get('susu_token')?.value || req.headers.get('authorization')?.slice(7)

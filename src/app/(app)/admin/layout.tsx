@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation'
 import { useUser, useStore } from '@/store'
 import { Spin, Avatar } from '@/components/ui'
 
-const C = { bg: '#07090f', sf: '#0c0f1c', card: '#111827', border: '#1e2a3a', teal: '#00c9a7', text: '#e8ecff', sub: '#7a8aaa', muted: '#2e3a4e' }
+const C = { bg: '#07090f', sf: '#0c0f1c', card: '#111827', border: '#1e2a3a', teal: '#00c9a7', text: '#e8ecff', sub: '#7a8aaa', muted: '#94a8cc' }
 
 const ITEMS = [
   { p: '/admin', l: 'Overview', i: '📊' },
@@ -21,11 +21,11 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
   if (!user.isAdmin) return <div style={{ padding: 40, textAlign: 'center', color: '#ff4d6d' }}>Access Denied</div>
 
   return (
-    <div style={{ display: 'flex', minHeight: '100vh', background: C.bg, color: C.text, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
+    <div className="admin-layout" style={{ display: 'flex', minHeight: '100vh', background: C.bg, color: C.text, fontFamily: "'Plus Jakarta Sans', sans-serif" }}>
       {/* Sidebar */}
-      <div style={{ width: 280, borderRight: `1px solid ${C.border}`, background: C.sf, display: 'flex', flexDirection: 'column' }}>
+      <div className="admin-sidebar" style={{ width: 280, borderRight: `1px solid ${C.border}`, background: C.sf, display: 'flex', flexDirection: 'column' }}>
         <div style={{ padding: '30px 24px', borderBottom: `1px solid ${C.border}` }}>
-          <Link href="/dashboard" style={{ textDecoration: 'none' }}>
+          <Link href="/home" aria-label="Back to Susu home" style={{ textDecoration: 'none' }}>
             <h1 style={{ fontSize: 24, fontWeight: 900, color: C.text, margin: 0, fontFamily: "'Playfair Display', Georgia, serif", letterSpacing: '-0.02em', display: 'flex', alignItems: 'center', gap: 8 }}>
               SUSU <span style={{ padding: '2px 6px', background: `${C.teal}20`, color: C.teal, fontSize: 10, borderRadius: 6, textTransform: 'uppercase', letterSpacing: '0.1em', fontFamily: "'Plus Jakarta Sans', sans-serif" }}>Admin</span>
             </h1>
@@ -47,10 +47,10 @@ export default function AdminLayout({ children }: { children: ReactNode }) {
         </div>
 
         <div style={{ padding: 24, borderTop: `1px solid ${C.border}`, display: 'flex', alignItems: 'center', gap: 12 }}>
-          <Avatar initials={user.name?.[0] || 'A'} src={user.avatarUrl} size={40} />
+          <Avatar initials={user.name?.[0] || 'A'} src={user.avatarUrl ?? undefined} size={40} />
           <div style={{ overflow: 'hidden' }}>
             <div style={{ fontSize: 14, fontWeight: 800, color: C.text, whiteSpace: 'nowrap', textOverflow: 'ellipsis' }}>{user.name || 'Admin'}</div>
-            <div style={{ fontSize: 11, color: C.sub }}>Developer</div>
+            <div style={{ fontSize: 11, color: C.sub }}>Admin</div>
           </div>
         </div>
       </div>

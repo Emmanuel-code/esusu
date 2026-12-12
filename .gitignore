@@ -34,3 +34,8 @@ next-env.d.ts
 # Supabase
 supabase/.temp/
 .supabase
+
+# PWA build artifacts
+public/sw.js
+public/workbox-*.js
+public/fallback-*.js

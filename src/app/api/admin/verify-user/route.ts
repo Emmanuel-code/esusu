@@ -1,55 +1,37 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, requireAuth } from '@/lib/api-helpers'
-import { createServiceSupabase } from '@/lib/supabase/service'
+import { apiOk, apiErr, requireAdmin } from '@/lib/api-helpers'
 
 const schema = z.object({
   userId: z.string().uuid(),
   status: z.enum(['verified', 'rejected']),
-  note: z.string().optional()
+  note: z.string().max(300).optional(),
 })
 
 export async function POST(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requireAdmin(req)
   if (auth.ok === false) return auth.response
- 
-  // Ensure high-level admin check
-  const { data: adminUser } = await auth.supabase.from('users').select('is_admin').eq('id', auth.userId).single()
-  if (!adminUser?.is_admin) {
-    return apiErr('Unauthorized: Admin access required', 403)
-  }
-
-  const body = await req.json().catch(() => ({}))
-  const p = schema.safeParse(body)
+  const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr('User ID and status (verified/rejected) required', 400)
-
   const { userId, status, note } = p.data
-  const supa = createServiceSupabase()
+  const supa = auth.supabase
 
-  // Update user status
+  const { data: target } = await supa.from('users').select('id,verification_status')
+    .eq('id', userId).maybeSingle()
+  if (!target) return apiErr('User not found', 404)
+
   const { error: updateError } = await supa.from('users').update({
-    verification_status: status,
-    updated_at: new Date().toISOString()
+    verification_status: status, updated_at: new Date().toISOString(),
   }).eq('id', userId)
+  if (updateError) return apiErr('Failed to update user status', 500)
 
-  if (updateError) {
-    return apiErr('Failed to update user status', 500)
-  }
-
-  // Send a system notification to the user
   await supa.from('notifications').insert({
-    user_id: userId,
-    type: 'system',
+    user_id: userId, type: 'system',
     title: status === 'verified' ? 'Account Verified! ✅' : 'Verification Rejected ❌',
-    body: status === 'verified' 
-      ? 'Your account has been successfully verified. You now have full access to all features.' 
+    body: status === 'verified'
+      ? 'Your account has been successfully verified. You now have full access to all features.'
       : `Your verification was rejected. Reason: ${note || 'Document not clear.'}`,
   })
-
-  // If verified, give a small trust score boost
-  if (status === 'verified') {
-    await supa.rpc('recalculate_trust_score', { p_user_id: userId })
-  }
-
+  if (status === 'verified') await supa.rpc('recalculate_trust_score', { p_user_id: userId })
   return apiOk({ success: true, status })
 }

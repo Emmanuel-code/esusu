@@ -10,6 +10,7 @@ export const useStore = create<AppStore>()(
         user:null, groups:[], notifications:[], toasts:[], isBooting:true,
         setUser:    (user)  => set({ user }),
         setBooting: (v)     => set({ isBooting: v }),
+        reset:      ()      => set({ user:null, groups:[], notifications:[], toasts:[] }),
         setGroups:  (groups)=> set({ groups }),
         updateGroup:(group) => set(s=>({ groups: s.groups.map(g=>g.id===group.id?group:g) })),
         addGroup:   (group) => set(s=>({ groups: [group, ...s.groups] })),

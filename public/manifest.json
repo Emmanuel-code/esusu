@@ -1,7 +1,7 @@
 {
   "name": "Susu — Community Savings",
   "short_name": "Susu",
-  "description": "Rotating savings groups for West Africa. Manage contributions and payouts with ease.",
+  "description": "Rotating savings groups in Ghana. Manage contributions and payouts with ease.",
   "id": "/",
   "start_url": "/",
   "scope": "/",
@@ -9,26 +9,13 @@
   "background_color": "#07090f",
   "theme_color": "#07090f",
   "icons": [
-    {
-      "src": "/icon.png",
-      "sizes": "192x192",
-      "type": "image/png",
-      "purpose": "any"
-    },
-    {
-      "src": "/icon.png",
-      "sizes": "512x512",
-      "type": "image/png",
-      "purpose": "maskable"
-    }
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-maskable-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
   ],
   "orientation": "portrait",
   "categories": ["finance", "social"],
   "shortcuts": [
-    {
-      "name": "My Groups",
-      "url": "/groups",
-      "icons": [{ "src": "/icon.png", "sizes": "512x512" }]
-    }
+    { "name": "My Groups", "url": "/groups", "icons": [{ "src": "/icon-192.png", "sizes": "192x192", "type": "image/png" }] }
   ]
 }

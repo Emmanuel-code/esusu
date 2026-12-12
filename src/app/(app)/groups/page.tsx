@@ -2,7 +2,7 @@
 import { useState } from 'react'; import Link from 'next/link'
 import { useGroups } from '@/hooks'; import { useUser } from '@/store'
 import { Tag, Btn, Skeleton } from '@/components/ui'; import { CreateGroupModal } from '@/components/groups'
-const C={text:'#e8ecff',sub:'#7a8aaa',muted:'#2e3a4e',card:'#111827',border:'#1e2a3a',tealD:'#003d32',teal:'#00c9a7',green:'#22d17a',gold:'#f5a623'}
+const C={text:'#e8ecff',sub:'#7a8aaa',muted:'#94a8cc',card:'#111827',border:'#1e2a3a',tealD:'#003d32',teal:'#00c9a7',green:'#22d17a',gold:'#f5a623'}
 const FD="'Playfair Display',Georgia,serif"
 export default function GroupsPage() {
   const user=useUser()!; const {data:groups=[],isLoading}=useGroups(); const [show,setShow]=useState(false)

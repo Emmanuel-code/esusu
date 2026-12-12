@@ -13,9 +13,62 @@ export const QK = {
   payMethods: ['payment-methods'] as const,
   txHistory: (gid?: string) => ['transactions', gid ?? 'all'] as const,
   payStatus: (ref: string) => ['pay-status', ref] as const,
-  storageUrl: (bucket: string, path: string) => ['storage-url', bucket, path] as const,
   pendingVerifications: ['admin', 'pending-verifications'] as const,
   adminOverview: ['admin', 'overview'] as const,
+}
+
+
+// ── Token cookie (middleware page-gate reads susu_token cookie) ──
+export function setTokenCookie(v: string) {
+  if (typeof document === 'undefined') return
+  const secure = window.location.protocol === 'https:' ? '; Secure' : ''
+  document.cookie = `susu_token=${encodeURIComponent(v)}; path=/; max-age=${60*60*24*7}; SameSite=Lax${secure}`
+}
+export function clearTokenCookie() {
+  if (typeof document === 'undefined') return
+  document.cookie = 'susu_token=; path=/; max-age=0; SameSite=Lax'
+}
+/** Copy cookie token (e.g. set by /auth/callback) into localStorage for Bearer calls. */
+export function syncTokenFromCookie(): string | null {
+  if (typeof document === 'undefined') return null
+  const existing = token.get()
+  if (existing) { setTokenCookie(existing); return existing }
+  const m = document.cookie.match(/(?:^|; )susu_token=([^;]*)/)
+  if (m?.[1]) { const v = decodeURIComponent(m[1]); token.set(v); return v }
+  return null
+}
+export function storeAuthToken(v: string) { token.set(v); setTokenCookie(v) }
+
+/** Ghana phone: strip +233 / 233 / trunk 0, return 9 national digits or null. */
+export function normalizeGhanaPhone(raw: string): string | null {
+  let d = raw.replace(/\D/g, '')
+  if (d.startsWith('233')) d = d.slice(3)
+  if (d.startsWith('0')) d = d.slice(1)
+  return /^\d{9}$/.test(d) ? d : null
+}
+export const GHANA_CC = '+233'
+
+export function useLogout() {
+  const qc = useQueryClient()
+  return () => {
+    token.clear(); clearTokenCookie()
+    useStore.getState().reset()
+    qc.clear()
+    if (typeof window !== 'undefined') window.location.href = '/auth'
+  }
+}
+
+export function useForgotPassword() {
+  return useMutation({
+    mutationFn: async (email: string) => {
+      const sb = createClient()
+      const { error } = await sb.auth.resetPasswordForEmail(email, {
+        redirectTo: `${window.location.origin}/auth/reset-password`,
+      })
+      if (error) throw error
+      return { sent: true }
+    },
+  })
 }
 
 // ── Auth ──────────────────────────────────────────────────
@@ -30,7 +83,7 @@ export function useVerifyOtp() {
   return useMutation({
     mutationFn: ({ phone, cc, code }: { phone: string; cc: string; code: string }) => authApi.verifyOtp(phone, cc, code),
     onSuccess: (res) => {
-      if (res.data) { token.set(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -40,7 +93,7 @@ export function useLogin() {
   return useMutation({
     mutationFn: ({ email, password }: { email: string; password: string }) => authApi.login(email, password),
     onSuccess: (res) => {
-      if (res.data) { token.set(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -50,7 +103,7 @@ export function useSignup() {
   return useMutation({
     mutationFn: ({ email, password, name }: { email: string; password: string; name: string }) => authApi.signup(email, password, name),
     onSuccess: (res) => {
-      if (res.data) { token.set(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
+      if (res.data) { storeAuthToken(res.data.accessToken); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }) }
     },
   })
 }
@@ -82,7 +135,7 @@ export function useLinkPhone() {
   return useMutation({
     mutationFn: ({ phone, cc, code }: { phone: string; cc: string; code: string }) => authApi.linkPhone(phone, cc, code),
     onSuccess: (res) => {
-      if (res.data) { setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }); addToast('Phone number linked!', 'success') }
+      if (res.data) { const at=(res.data as any).accessToken; if (at) storeAuthToken(at); setUser(res.data.user); qc.invalidateQueries({ queryKey: QK.profile }); addToast('Phone number linked!', 'success') }
     },
     onError: (e: any) => useStore.getState().addToast(e.message || 'Linking failed', 'error'),
   })
@@ -132,6 +185,31 @@ export function useUploadAvatar() {
   })
 }
 
+
+// Backend payload aliases: accept members/groupMembers, user/users,
+// contributions/roundContributions, logs/groupLogs; derive paidThisRound.
+export function normalizeGroup(raw: any): any {
+  if (!raw) return raw
+  const rounds = (raw.rounds ?? []).map((r: any) => ({
+    ...r,
+    contributions: r.contributions ?? r.roundContributions ?? [],
+  }))
+  const current = rounds.find((r: any) => r.roundNumber === raw.currentRound)
+  const members = (raw.members ?? raw.groupMembers ?? []).map((m: any) => {
+    const contrib = current?.contributions?.find((c: any) => c.memberId === m.id)
+    const withdrawals = m.withdrawals ?? rounds.flatMap((r: any) =>
+      (r.earlyWithdrawals ?? []).filter((w: any) => w.memberId === m.id))
+    return {
+      ...m,
+      user: m.user ?? m.users ?? undefined,
+      paidThisRound: m.paidThisRound ?? (contrib ? Number(contrib.amountPaid) : 0),
+      isExempt: m.isExempt ?? contrib?.isExempt ?? false,
+      withdrawals,
+    }
+  })
+  return { ...raw, members, rounds, logs: raw.logs ?? raw.groupLogs ?? [] }
+}
+
 // ── Groups ────────────────────────────────────────────────
 export function useGroups() {
   const { setGroups } = useStore()
@@ -140,7 +218,7 @@ export function useGroups() {
     queryFn: async () => {
       const { data, error } = await groupsApi.list()
       if (error) throw new Error(error)
-      setGroups(data!); return data!
+      const gs=(data! as any[]).map(normalizeGroup); setGroups(gs); return gs
     },
     staleTime: 30000, refetchInterval: 60000, enabled: !!token.get(),
   })
@@ -153,7 +231,7 @@ export function useGroup(id: string) {
     queryFn: async () => {
       const { data, error } = await groupsApi.get(id)
       if (error) throw new Error(error)
-      updateGroup(data!); return data!
+      const g=normalizeGroup(data!); updateGroup(g); return g
     },
     staleTime: 15000, enabled: !!id && !!token.get(),
   })
@@ -216,7 +294,7 @@ export function usePromoteWaitlist(groupId: string) {
 export function useJoinByCode() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (code: string) => groupsApi.joinByCode(code),
+    mutationFn: async (code: string) => { const res = await groupsApi.joinByCode(code); if (res.error) throw new Error(res.error); return res },
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.groups }); addToast('Joined group!', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Invalid invite code', 'error'),
   })
@@ -247,8 +325,12 @@ export function usePollPayment(reference: string, enabled: boolean) {
 export function useWithdrawEarly() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: any) => paymentsApi.withdrawEarly(d),
-    onSuccess: (_, vars: any) => { if (vars?.groupId) qc.invalidateQueries({ queryKey: QK.group(vars.groupId) }); addToast('Withdrawal initiated', 'success') },
+    mutationFn: async (d: { groupId: string; roundId: string; memberId: string; amount: number; note?: string; paymentMethodId: string }) => {
+      const res = await paymentsApi.withdrawEarly(d)
+      if (res.error || !res.data) throw new Error(res.error ?? 'Withdrawal failed. Please try again.')
+      return res.data
+    },
+    onSuccess: (_, vars) => { qc.invalidateQueries({ queryKey: QK.group(vars.groupId) }); qc.invalidateQueries({ queryKey: QK.txHistory(vars.groupId) }) },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Withdrawal failed', 'error'),
   })
 }
@@ -352,21 +434,6 @@ export function useAdminVerifyUser() {
       addToast('Status updated', 'success')
     },
     onError: (e: any) => addToast(e.message || 'Update failed', 'error'),
-  })
-}
-
-export function useStorageUrl(bucket: string, path?: string) {
-  return useQuery({
-    queryKey: QK.storageUrl(bucket, path || ''),
-    queryFn: async () => {
-      if (!path) return null
-      const sb = createClient()
-      const { data, error } = await sb.storage.from(bucket).createSignedUrl(path, 3600)
-      if (error) throw error
-      return data.signedUrl
-    },
-    enabled: !!path,
-    staleTime: 3500 * 1000, // Valid for 1 hour
   })
 }
 

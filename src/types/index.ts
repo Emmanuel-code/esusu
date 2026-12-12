@@ -16,6 +16,10 @@ export interface User {
   trustScore: number
   isPremium: boolean
   totalContributed: number
+  totalCollected: number
+  totalPayments: number
+  onTimePayments: number
+  roundsCompleted: number
   streak: number
   verificationStatus: VerifStatus
   isAdmin: boolean
@@ -46,7 +50,7 @@ export interface GroupMember {
   status:MemberStatus;isPremium:boolean;hasCollected:boolean
   collateralPaid:boolean;waitlist:boolean;debt:number
   joinedAt:string;exitedAt:string|null;exitReason:string|null
-  user?:Pick<User,'id'|'name'|'avatarUrl'|'trustScore'|'phone'>
+  user?:Pick<User,'id'|'name'|'avatarUrl'|'trustScore'|'phone'|'totalPayments'>
   paidThisRound?:number;isExempt?:boolean;withdrawals?:EarlyWithdrawal[]
 }
 
@@ -108,4 +112,5 @@ export interface AppStore {
   addNotification(n:Notification):void
   addToast(msg:string,type?:Toast['type']):void;removeToast(id:string):void
   setBooting(v:boolean):void
+  reset():void
 }

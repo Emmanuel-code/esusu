@@ -2,6 +2,18 @@
 // Run: npm run db:seed
 import { createClient } from '@supabase/supabase-js'
 
+// HARD GUARD: seed data must never touch a hosted/production database.
+{
+  const url = process.env.NEXT_PUBLIC_SUPABASE_URL ?? ''
+  let host = ''
+  try { host = new URL(url).hostname } catch { /* handled below */ }
+  const isLocal = ['localhost', '127.0.0.1', '::1'].includes(host)
+  if (process.env.NODE_ENV === 'production' || !isLocal) {
+    console.error(`Refusing to seed: NEXT_PUBLIC_SUPABASE_URL host "${host || '(invalid)'}" is not localhost. Seed is local-development only.`)
+    process.exit(1)
+  }
+}
+
 const supa = createClient(
   process.env.NEXT_PUBLIC_SUPABASE_URL!,
   process.env.SUPABASE_SERVICE_ROLE_KEY!,

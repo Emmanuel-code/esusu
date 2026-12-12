@@ -1,69 +1,182 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, requireAuth, genRef } from '@/lib/api-helpers'
-import { Paystack } from '@/lib/services'
+import { apiOk, apiErr, requireAuth, genRef, rateLimit, round2, PREMIUM_PRICES } from '@/lib/api-helpers'
+import { Paystack, PaystackError, MOMO_CHARGE_CODES } from '@/lib/services'
+import { normalizeAnyPhone, toGhanaLocalAccount } from '@/lib/phone'
 
+const uuid = z.string().uuid()
 const schema = z.object({
-  amount: z.number().positive(),
-  type: z.enum(['contribution', 'withdrawal', 'collateral', 'late_fee', 'refund', 'payout', 'premium']),
-  groupId: z.string().optional(),
-  roundId: z.string().optional(),
-  contributionId: z.string().optional(),
-  memberId: z.string().optional(),
-  paymentMethodId: z.string().optional(),
+  // Client amount is only a hint (installments); the server derives and
+  // caps the real charge for every type.
+  amount: z.number().positive().max(1000000).optional(),
+  type: z.enum(['contribution', 'collateral', 'late_fee', 'premium']),
+  groupId: uuid.optional(),
+  roundId: uuid.optional(),
+  contributionId: uuid.optional(),
+  memberId: uuid.optional(),
+  paymentMethodId: z.string().max(64).optional(),
   note: z.string().max(200).optional(),
   metadata: z.record(z.unknown()).optional(),
 })
 
-const MOMO_CODES: Record<string, string> = {
-  'MTN MoMo': 'mtn', 'Vodafone Cash': 'vodafone', 'AirtelTigo Money': 'tigo', 'Orange Money': 'orange', 'Wave': 'wave',
-}
+const newMethodSchema = z.object({
+  type: z.enum(['momo', 'bank']),
+  provider: z.string().min(2).max(40),
+  number: z.string().min(6).max(24),
+})
+
+const is2dp = (n: number) => Math.abs(n * 100 - Math.round(n * 100)) < 1e-9
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth(req)
   if (auth.ok === false) return auth.response
+  if (!(await rateLimit(`pay:initiate:${auth.userId}`, 30, 60 * 60 * 1000, { failClosed: true })))
+    return apiErr('Too many payment attempts. Try again later.', 429)
+
   const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr(p.error.issues[0].message, 400)
-  const { amount, type, groupId, roundId, contributionId, memberId, paymentMethodId, note, metadata } = p.data
+  const { type, groupId, roundId, contributionId, memberId, paymentMethodId, note } = p.data
+  const clientAmount = p.data.amount !== undefined ? round2(p.data.amount) : undefined
+  if (clientAmount !== undefined && !is2dp(p.data.amount!)) return apiErr('Amount must have at most 2 decimal places', 400)
+  const supa = auth.supabase
+
+  // Only two client metadata fields are ever read: plan + newMethod.
+  const rawMeta = (p.data.metadata ?? {}) as Record<string, unknown>
+  let newMethod: { type: string; provider: string; number: string } | null = null
+  if (rawMeta.newMethod !== undefined && rawMeta.newMethod !== null) {
+    const nm = newMethodSchema.safeParse(rawMeta.newMethod)
+    if (!nm.success) return apiErr('Invalid payment method details', 400)
+    if (nm.data.type === 'momo') {
+      const normalized = normalizeAnyPhone(nm.data.number)
+      if (!normalized) return apiErr('Invalid mobile money number', 400)
+      newMethod = { type: nm.data.type, provider: nm.data.provider, number: normalized }
+    } else {
+      newMethod = { type: nm.data.type, provider: nm.data.provider, number: nm.data.number.replace(/[^\d]/g, '') }
+      if (newMethod.number.length < 6) return apiErr('Invalid bank account number', 400)
+    }
+  }
 
   let pm: any = null
   if (paymentMethodId && paymentMethodId !== '__new__') {
-    const { data } = await auth.supabase.from('payment_methods')
-      .select('*').eq('id', paymentMethodId).eq('user_id', auth.userId).single()
+    const { data } = await supa.from('payment_methods')
+      .select('*').eq('id', paymentMethodId).eq('user_id', auth.userId).maybeSingle()
     if (!data) return apiErr('Payment method not found', 404)
     pm = data
   }
 
-  const newMethod = (metadata as any)?.newMethod as { type: string; provider: string; number: string } | undefined
-  const reference = genRef('PAY')
+  // ── Derive amount + validate ownership chain per type ─────
+  let amount: number
+  let txGroupId: string | null = null
+  let txRoundId: string | null = null
+  let txContributionId: string | null = null
+  const serverMeta: Record<string, unknown> = {
+    paymentMethodId: paymentMethodId ?? null,
+    newMethod,
+  }
 
-  const { data: tx, error: txErr } = await auth.supabase.from('transactions').insert({
-    user_id: auth.userId, group_id: groupId ?? null, round_id: roundId ?? null,
-    contribution_id: contributionId ?? null, type, status: 'pending',
+  if (type === 'premium') {
+    const plan = rawMeta.plan
+    if (plan !== 'monthly' && plan !== 'yearly') return apiErr('metadata.plan must be monthly or yearly', 400)
+    amount = PREMIUM_PRICES[plan]
+    serverMeta.plan = plan
+  } else {
+    if (!groupId) return apiErr('groupId required', 400)
+    const { data: group } = await supa.from('groups').select('*').eq('id', groupId).maybeSingle()
+    if (!group) return apiErr('Group not found', 404)
+    const { data: member } = await supa.from('group_members').select('*')
+      .eq('group_id', groupId).eq('user_id', auth.userId).maybeSingle()
+    if (!member) return apiErr('You are not a member of this group', 403)
+    if (memberId && memberId !== member.id) return apiErr('memberId does not belong to you', 403)
+    if (['exited', 'forfeit', 'suspended'].includes(member.status))
+      return apiErr('Your membership is not active', 403)
+    txGroupId = groupId
+    serverMeta.memberId = member.id
+    serverMeta.groupId = groupId
+
+    if (type === 'collateral') {
+      if (group.cycle_status !== 'filling') return apiErr('Collateral is only payable while the group is filling', 400)
+      if (member.collateral_paid) return apiErr('Collateral already paid', 400)
+      amount = round2(Number(group.collateral))
+      if (amount <= 0) return apiErr('This group requires no collateral', 400)
+    } else {
+      // contribution | late_fee — need the caller's contribution row
+      // in the group's current, open round.
+      if (!roundId) return apiErr('roundId required', 400)
+      const { data: round } = await supa.from('rounds').select('*')
+        .eq('id', roundId).eq('group_id', groupId).maybeSingle()
+      if (!round) return apiErr('Round not found in this group', 404)
+      if (round.status !== 'open') return apiErr('This round is not open', 400)
+      if (round.round_number !== group.current_round) return apiErr('Payments are only accepted for the current round', 400)
+      const { data: contrib } = await supa.from('round_contributions').select('*')
+        .eq('round_id', roundId).eq('member_id', member.id).maybeSingle()
+      if (!contrib) return apiErr('No contribution record for you in this round', 404)
+      if (contributionId && contributionId !== contrib.id)
+        return apiErr('contributionId does not belong to you in this round', 403)
+      txRoundId = roundId
+      txContributionId = contrib.id
+      serverMeta.roundId = roundId
+      serverMeta.contributionId = contrib.id
+
+      if (type === 'contribution') {
+        if (contrib.is_exempt) return apiErr('You are the collector this round and are exempt', 400)
+        const remaining = round2(Number(contrib.amount_due) - Number(contrib.amount_paid))
+        if (remaining <= 0) return apiErr('Contribution already paid in full', 400)
+        amount = clientAmount ?? remaining
+        if (amount > remaining) return apiErr(`Only GHS ${remaining.toFixed(2)} remains due`, 400)
+      } else {
+        const applied = round2(Number(contrib.late_fee_applied ?? 0))
+        if (applied <= 0) return apiErr('No late fee outstanding', 400)
+        const { data: paidFees } = await supa.from('transactions').select('amount')
+          .eq('contribution_id', contrib.id).eq('type', 'late_fee').eq('status', 'success')
+        const alreadyPaid = round2((paidFees ?? []).reduce((s, t) => s + Number(t.amount), 0))
+        const outstanding = round2(applied - alreadyPaid)
+        if (outstanding <= 0) return apiErr('Late fee already paid', 400)
+        amount = clientAmount ?? outstanding
+        if (amount > outstanding) return apiErr(`Only GHS ${outstanding.toFixed(2)} late fee outstanding`, 400)
+      }
+    }
+  }
+
+  if (!(amount > 0)) return apiErr('Invalid amount', 400)
+  const reference = genRef('PAY')
+  const { data: tx, error: txErr } = await supa.from('transactions').insert({
+    user_id: auth.userId, group_id: txGroupId, round_id: txRoundId,
+    contribution_id: txContributionId, type, status: 'pending',
     amount, currency: 'GHS',
     provider: pm ? pm.provider : newMethod?.provider ?? 'paystack',
-    provider_reference: reference, description: note ?? `Susu ${type}`, note,
-    metadata: { paymentMethodId: paymentMethodId ?? null, memberId: memberId ?? null, newMethod: newMethod ?? null, ...(metadata ?? {}) },
+    provider_reference: reference, description: note ?? `Susu ${type}`, note: note ?? null,
+    metadata: serverMeta,
   }).select().single()
-
   if (txErr || !tx) return apiErr('Failed to create transaction', 500)
 
   try {
-    const momoPhone = pm?.type === 'momo' ? pm.number : newMethod?.type === 'momo' ? newMethod.number : undefined
-    const momoProvider = pm?.type === 'momo' ? MOMO_CODES[pm.provider] ?? 'mtn' : newMethod?.type === 'momo' ? MOMO_CODES[newMethod.provider ?? ''] ?? 'mtn' : undefined
-    const channels = pm?.type === 'bank' ? ['bank_transfer'] : ['mobile_money']
+    const rawPhone = pm?.type === 'momo' ? pm.number : newMethod?.type === 'momo' ? newMethod.number : undefined
+    const momoPhone = rawPhone ? (toGhanaLocalAccount(rawPhone) ?? normalizeAnyPhone(rawPhone) ?? undefined) : undefined
+    const momoProvider = pm?.type === 'momo'
+      ? MOMO_CHARGE_CODES[pm.provider] ?? 'mtn'
+      : newMethod?.type === 'momo' ? MOMO_CHARGE_CODES[newMethod.provider] ?? 'mtn' : undefined
+    const channels = (pm?.type === 'bank' || newMethod?.type === 'bank') ? ['bank_transfer'] : ['mobile_money']
+    const { data: userRow } = await supa.from('users').select('email').eq('id', auth.userId).maybeSingle()
 
     const result = await Paystack.initializeTransaction({
-      email: `${auth.userId}@susu.app`, amount, currency: 'GHS', reference,
-      callbackUrl: `${process.env.NEXT_PUBLIC_APP_URL}/api/payments/callback?ref=${reference}`,
-      channels, metadata: { transactionId: tx.id, userId: auth.userId, groupId, roundId, contributionId, type, ...(metadata ?? {}) },
+      email: userRow?.email || `${auth.userId}@susu.app`,
+      amount, currency: 'GHS', reference,
+      callbackUrl: `${(process.env.NEXT_PUBLIC_APP_URL ?? '').replace(/\/$/, '')}/api/payments/callback?ref=${reference}`,
+      channels,
+      metadata: { transactionId: tx.id, userId: auth.userId, type, ...serverMeta, newMethod: undefined },
       mobileMoneyPhone: momoPhone, mobileMoneyProvider: momoProvider,
     })
-
-    return apiOk({ transactionId: tx.id, reference, authorizationUrl: result.authorization_url, accessCode: result.access_code })
+    return apiOk({
+      transactionId: tx.id, reference, amount, currency: 'GHS',
+      authorizationUrl: result.authorization_url, accessCode: result.access_code,
+    })
   } catch (e) {
-    await auth.supabase.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
     console.error('[payments/initiate]', e)
+    if (e instanceof PaystackError && e.ambiguous) {
+      // Paystack may have created it; leave pending for webhook/status.
+      return apiErr('Payment initiation is unconfirmed. Check payment status before retrying.', 503)
+    }
+    await supa.from('transactions').update({ status: 'failed', failed_at: new Date().toISOString() }).eq('id', tx.id)
     return apiErr('Payment initiation failed. Please try again.', 503)
   }
 }

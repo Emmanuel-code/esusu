@@ -1,79 +1,60 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, toCamel } from '@/lib/api-helpers'
+import { apiOk, apiErr, rateLimit, clientIp, signAppJwt, toCamel } from '@/lib/api-helpers'
 import { createServiceSupabase } from '@/lib/supabase/service'
-import jwt from 'jsonwebtoken'
+import { findAuthUserByEmail } from '@/lib/otp'
 
 const schema = z.object({
-  email: z.string().email(),
-  password: z.string().min(6),
-  name: z.string().min(2)
+  email: z.string().email().max(254),
+  password: z.string().min(8).max(200),
+  name: z.string().trim().min(2).max(80),
 })
 
 export async function POST(req: NextRequest) {
-  const body = await req.json().catch(() => null)
-  const p = schema.safeParse(body)
+  const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr(p.error.issues[0].message, 400)
-  
-  const { email, password, name } = p.data
+  const email = p.data.email.trim().toLowerCase()
+  const { password, name } = p.data
+
+  if (!(await rateLimit(`signup:ip:${clientIp(req)}`, 10, 60 * 60 * 1000, { failClosed: true })))
+    return apiErr('Too many signups. Try again later.', 429)
+
   const supa = createServiceSupabase()
+  if (await findAuthUserByEmail(supa, email)) return apiErr('User with this email already exists', 400)
+  const { data: existingProfile } = await supa.from('users').select('id').eq('email', email).maybeSingle()
+  if (existingProfile) return apiErr('User with this email already exists', 400)
 
-  // 1. Check if user already exists in auth
-  const { data: { users }, error: listError } = (await supa.auth.admin.listUsers()) as any
-  if (users?.some((u: any) => u.email === email)) {
-    return apiErr('User with this email already exists', 400)
-  }
-
-  // 2. Create user in Supabase Auth
   const { data: { user: authUser }, error: createError } = await supa.auth.admin.createUser({
-    email,
-    password,
-    email_confirm: true, // We auto-confirm for now to avoid friction, can change later
-    user_metadata: { name }
+    email, password, email_confirm: true, user_metadata: { name },
   })
+  if (createError || !authUser) return apiErr(createError?.message ?? 'Failed to create account', 500)
 
-  if (createError || !authUser) {
-    return apiErr(createError?.message ?? 'Failed to create account', 500)
+  // The handle_new_user trigger may already have created the profile.
+  let { data: profile } = await supa.from('users').select('*').eq('id', authUser.id).maybeSingle()
+  if (!profile) {
+    const { data: created, error: profileError } = await supa.from('users')
+      .insert({ id: authUser.id, email, name, trust_score: 80 })
+      .select().maybeSingle()
+    profile = created
+    if (profileError || !profile) {
+      const retry = await supa.from('users').select('*').eq('id', authUser.id).maybeSingle()
+      profile = retry.data
+    }
   }
-
-  // 3. Create profile in public 'users' table
-  const { data: profile, error: profileError } = await supa.from('users')
-    .insert({
-      id: authUser.id,
-      email: email,
-      name: name,
-      trust_score: 80,
-      on_time_payments: 0,
-      total_payments: 0,
-      total_contributed: 0
-    })
-    .select()
-    .single()
-
-  if (profileError || !profile) {
-    // Cleanup auth user on profile failure
-    await supa.auth.admin.deleteUser(authUser.id)
+  if (!profile) {
+    await supa.auth.admin.deleteUser(authUser.id).catch(() => null)
     return apiErr('Failed to create user profile', 500)
   }
-
-  // 4. Generate JWT (Consistent with verify-otp route)
-  const secret = process.env.JWT_SECRET
-  if (!secret) return apiErr('System error: JWT configuration missing', 500)
-
-  const payload = {
-    aud: 'authenticated',
-    exp: Math.floor(Date.now() / 1000) + (60 * 60 * 24 * 7), // 7 days
-    sub: authUser.id,
-    email: email,
-    role: 'authenticated',
-    app_metadata: authUser.app_metadata || {},
-    user_metadata: authUser.user_metadata || {},
+  if (!profile.name) {
+    const { data: named } = await supa.from('users').update({ name }).eq('id', profile.id).select().single()
+    if (named) profile = named
   }
 
-  const accessToken = jwt.sign(payload, secret)
-
-  return apiOk({
-    user: toCamel(profile),
-    accessToken
-  })
+  let accessToken: string
+  try {
+    accessToken = await signAppJwt({ sub: authUser.id, email })
+  } catch {
+    return apiErr('System error: JWT configuration missing', 500)
+  }
+  return apiOk({ user: toCamel(profile), accessToken })
 }

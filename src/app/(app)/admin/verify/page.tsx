@@ -1,19 +1,21 @@
 'use client'
 import { useState } from 'react'
-import { usePendingVerifications, useAdminVerifyUser, useStorageUrl } from '@/hooks'
+import { usePendingVerifications, useAdminVerifyUser } from '@/hooks'
 import { Avatar, Btn, Tag, Skeleton, Spin, Modal, Inp, Lbl } from '@/components/ui'
 import { useUser } from '@/store'
 import { useRouter } from 'next/navigation'
 
-const C = { teal: '#00c9a7', red: '#ff4d6d', card: '#111827', border: '#1e2a3a', text: '#e8ecff', sub: '#7a8aaa', muted: '#2e3a4e' }
+const C = { teal: '#00c9a7', red: '#ff4d6d', card: '#111827', border: '#1e2a3a', text: '#e8ecff', sub: '#7a8aaa', muted: '#94a8cc' }
 
 function VerificationCard({ user }: { user: any }) {
   const [note, setNote] = useState('')
   const [showReject, setShowReject] = useState(false)
   const { mutate: verifyUser, isPending: updating } = useAdminVerifyUser()
 
-  // Fetch signed URL for the ID card (stored in private bucket)
-  const { data: idUrl, isLoading: loadingId } = useStorageUrl('id-cards', user.idDocumentUrl)
+  // ID images are served only via a backend-issued signed URL on the
+  // pending-verifications payload. Never sign from the anon client.
+  const idUrl: string | undefined = user.idDocumentSignedUrl ?? user.signedUrl ?? undefined
+  const loadingId = false
 
   const handleApprove = () => {
     if (confirm(`Approve verification for ${user.name}?`)) {
@@ -40,12 +42,12 @@ function VerificationCard({ user }: { user: any }) {
         <Tag c={C.teal}>Pending Review</Tag>
       </div>
 
-      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
+      <div className="verify-grid" style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 16, marginBottom: 20 }}>
         <div>
           <Lbl>Profile Picture</Lbl>
           <div style={{ width: '100%', height: 240, background: C.muted, borderRadius: 12, overflow: 'hidden', border: `1.5px solid ${C.border}` }}>
             {user.avatarUrl ? (
-              <img src={user.avatarUrl} alt="Profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+              <img src={user.avatarUrl} alt="Member profile" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
             ) : (
               <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.sub }}>No Profile Pic</div>
             )}
@@ -57,16 +59,16 @@ function VerificationCard({ user }: { user: any }) {
             {loadingId ? (
               <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><Spin /></div>
             ) : idUrl ? (
-              <img src={idUrl} alt="ID Card" style={{ width: '100%', height: '100%', objectFit: 'contain' }} onClick={() => window.open(idUrl, '_blank')} />
+              <img src={idUrl} alt="Uploaded ID document" style={{ width: '100%', height: '100%', objectFit: 'contain' }} onClick={() => window.open(idUrl, '_blank')} />
             ) : (
-              <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.sub }}>ID Load Failed</div>
+              <div style={{ height: '100%', display: 'flex', alignItems: 'center', justifyContent: 'center', color: C.sub, padding: 16, textAlign: 'center', fontSize: 13, lineHeight: 1.6 }}>ID image unavailable — the secure document endpoint is not configured yet. Do not approve without seeing the document.</div>
             )}
           </div>
         </div>
       </div>
 
       <div style={{ display: 'flex', gap: 12 }}>
-        <Btn full v="primary" loading={updating} onClick={handleApprove}>Approve User</Btn>
+        <Btn full v="primary" loading={updating} disabled={!idUrl} onClick={handleApprove}>Approve User</Btn>
         <Btn full v="danger" onClick={() => setShowReject(true)}>Reject</Btn>
       </div>
 

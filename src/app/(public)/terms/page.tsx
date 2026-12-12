@@ -1,0 +1,25 @@
+import { LegalPage, H } from '../legal'
+
+export const metadata = { title: 'Terms — Susu' }
+
+export default function TermsPage() {
+  return (
+    <LegalPage title="Terms of Use">
+      <p>By creating a Susu account you agree to these terms. Susu is a tool for organising rotating savings groups; it is not a bank and does not hold deposits.</p>
+      <H>How a group works</H>
+      <p>Members contribute a fixed amount each round. In each round one member collects the pot — the contribution multiplied by the number of other members — and the collector does not contribute that round. Joining a group is a financial commitment to keep contributing for the whole cycle, including after you have collected.</p>
+      <H>Collateral, late fees and exiting</H>
+      <p>Some groups require collateral before the cycle starts and apply late fees. If you leave after collecting, the contributions you still owe are recorded as a debt, with your collateral applied against it. Refunds due on exit are recorded as refund-pending and processed manually; they are not instant.</p>
+      <H>Fees and Premium</H>
+      <p>A 2% platform fee is deducted from non-premium payouts. Premium costs GH₵49 per month or GH₵399 per year, charged in Ghana cedis via Paystack for the period you choose, and gives early withdrawal from paid-in contributions, 0% payout fee and access to the AI advisor.</p>
+      <H>Payments</H>
+      <p>Payments and transfers are processed by Paystack in GHS. A payment is only complete when Paystack confirms it. If money leaves your account without confirmation in the app, keep the payment reference and contact support (see the Support page) rather than paying again.</p>
+      <H>Your responsibilities</H>
+      <p>Use your own phone number and payment methods, keep your login details to yourself, and only invite people who understand the commitment. Group admins are responsible for who they admit. Trust scores reflect payment records in the app and are not a credit rating.</p>
+      <H>Availability</H>
+      <p>The service is provided as-is while it is being built out. Features may change, and some things described as coming later (for example self-service account deletion) are not available yet.</p>
+      <H>Eligibility</H>
+      <p>You must be 18 or older and use a Ghana Mobile Money number or Ghana bank account for transactions. Susu is starting in Ghana.</p>
+    </LegalPage>
+  )
+}

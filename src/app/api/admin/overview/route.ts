@@ -1,58 +1,43 @@
 import { NextRequest } from 'next/server'
-import { apiOk, apiErr, requireAuth } from '@/lib/api-helpers'
+import { apiOk, apiErr, requireAdmin, round2 } from '@/lib/api-helpers'
 
 export async function GET(req: NextRequest) {
-  const auth = await requireAuth(req)
+  const auth = await requireAdmin(req)
   if (auth.ok === false) return auth.response
-
-  // Ensure admin check
-  const { data: adminUser } = await auth.supabase.from('users').select('is_admin').eq('id', auth.userId).single()
-  if (!adminUser?.is_admin) {
-    return apiErr('Unauthorized: Admin access required', 403)
-  }
-
   const supa = auth.supabase
- 
-  // Fetch aggregate data safely
   try {
-    const [usersRes, groupsRes, pendingRes, liquidityRes, revenueRes] = await Promise.all([
+    const [usersRes, groupsRes, pendingRes, txRes, revenueRes, logsRes] = await Promise.all([
       supa.from('users').select('id', { count: 'exact', head: true }),
       supa.from('groups').select('id', { count: 'exact', head: true }).eq('cycle_status', 'active'),
       supa.from('users').select('id', { count: 'exact', head: true }).eq('verification_status', 'pending'),
-      supa.from('transactions').select('amount').eq('status', 'success').eq('type', 'contribution'),
-      supa.from('platform_revenue').select('amount, type')
+      supa.from('transactions').select('amount,type').eq('status', 'success'),
+      supa.from('platform_revenue').select('amount, type'),
+      supa.from('group_logs').select('*, group:groups(name)').order('created_at', { ascending: false }).limit(5),
     ])
 
-    const totalUsers = usersRes.count ?? 0
-    const activeGroups = groupsRes.count ?? 0
-    const pendingVerifications = pendingRes.count ?? 0
-    
-    // Sum of all successful contributions
-    const totalLiquidity = (liquidityRes.data ?? []).reduce((sum, tx) => sum + Number(tx.amount), 0)
+    const sum = (types: string[]) => round2((txRes.data ?? [])
+      .filter(t => types.includes(t.type))
+      .reduce((s, t) => s + Number(t.amount), 0))
+    const contributionsIn = sum(['contribution', 'collateral', 'late_fee'])
+    const paidOut = sum(['withdrawal', 'payout'])
+    // Honest figure: cash taken in from members minus cash paid back
+    // out. Premium subscriptions are platform revenue, not member cash.
+    const totalLiquidity = round2(contributionsIn - paidOut)
 
-    // Revenue Breakdown
     const revs = revenueRes.data ?? []
-    const totalRevenue = revs.reduce((sum, r) => sum + Number(r.amount), 0)
-    const commissionRevenue = revs.filter(r => r.type === 'commission').reduce((sum, r) => sum + Number(r.amount), 0)
-    const premiumRevenue = revs.filter(r => r.type === 'premium').reduce((sum, r) => sum + Number(r.amount), 0)
-
-    // Recent system logs
-    const { data: recentLogs } = await supa.from('group_logs')
-      .select('*, group:groups(name)')
-      .order('created_at', { ascending: false })
-      .limit(5)
+    const totalRevenue = round2(revs.reduce((s, r) => s + Number(r.amount), 0))
+    const commissionRevenue = round2(revs.filter(r => r.type === 'commission').reduce((s, r) => s + Number(r.amount), 0))
+    const premiumRevenue = round2(revs.filter(r => r.type === 'premium').reduce((s, r) => s + Number(r.amount), 0))
 
     return apiOk({
-      totalUsers,
-      activeGroups,
-      pendingVerifications,
+      totalUsers: usersRes.count ?? 0,
+      activeGroups: groupsRes.count ?? 0,
+      pendingVerifications: pendingRes.count ?? 0,
       totalLiquidity,
-      revenue: {
-        total: totalRevenue,
-        commission: commissionRevenue,
-        premium: premiumRevenue
-      },
-      recentLogs: recentLogs ?? []
+      liquidityLabel: 'Member cash held (contributions + collateral + late fees − withdrawals − payouts)',
+      liquidityBreakdown: { contributionsIn, paidOut },
+      revenue: { total: totalRevenue, commission: commissionRevenue, premium: premiumRevenue },
+      recentLogs: logsRes.data ?? [],
     })
   } catch (error) {
     console.error('[Admin Overview]', error)

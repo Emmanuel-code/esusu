@@ -8,7 +8,7 @@ const C = {
   bg:'#07090f',sf:'#0c0f1c',card:'#111827',border:'#1e2a3a',borderHi:'#2a3a52',
   teal:'#00c9a7',tealD:'#003d32',gold:'#f5a623',green:'#22d17a',greenD:'#052e1a',
   red:'#ff4d6d',redD:'#3d0010',orange:'#ff8c42',blue:'#4d9fff',purple:'#a78bfa',
-  text:'#e8ecff',sub:'#7a8aaa',muted:'#2e3a4e',
+  text:'#e8ecff',sub:'#7a8aaa',muted:'#94a8cc',
 }
 const FD = "'Playfair Display',Georgia,serif"
 
@@ -42,17 +42,19 @@ export function Tag({ children, c=C.muted, sm }:{ children:ReactNode;c?:string;s
 }
 
 // ── Lbl ───────────────────────────────────────────────────
-export function Lbl({ children, req }:{ children:ReactNode;req?:boolean }) {
-  return <div style={{fontSize:11,color:C.sub,textTransform:'uppercase',letterSpacing:'.08em',marginBottom:5,fontWeight:700}}>{children}{req&&<span style={{color:C.red,marginLeft:3}}>*</span>}</div>
+export function Lbl({ children, req, htmlFor }:{ children:ReactNode;req?:boolean;htmlFor?:string }) {
+  const style={fontSize:11,color:C.sub,textTransform:'uppercase' as const,letterSpacing:'.08em',marginBottom:5,fontWeight:700,display:'block'}
+  const inner=<>{children}{req&&<span style={{color:C.red,marginLeft:3}} aria-hidden="true">*</span>}</>
+  return htmlFor ? <label htmlFor={htmlFor} style={style}>{inner}</label> : <div style={style}>{inner}</div>
 }
 
 // ── Inp ───────────────────────────────────────────────────
-export const Inp = forwardRef<HTMLInputElement,{value:string;onChange(v:string):void;placeholder?:string;type?:string;prefix?:ReactNode;suffix?:ReactNode;disabled?:boolean;style?:CSSProperties;autoFocus?:boolean;onKeyDown?:React.KeyboardEventHandler<HTMLInputElement>}>(
-  ({ value,onChange,placeholder,type='text',prefix,suffix,disabled,style:sx={},autoFocus,onKeyDown },ref) => (
+export const Inp = forwardRef<HTMLInputElement,{value:string;onChange(v:string):void;placeholder?:string;type?:string;prefix?:ReactNode;suffix?:ReactNode;disabled?:boolean;style?:CSSProperties;autoFocus?:boolean;onKeyDown?:React.KeyboardEventHandler<HTMLInputElement>;ariaLabel?:string;autoComplete?:string;id?:string;inputMode?:React.HTMLAttributes<HTMLInputElement>['inputMode']}>(
+  ({ value,onChange,placeholder,type='text',prefix,suffix,disabled,style:sx={},autoFocus,onKeyDown,ariaLabel,autoComplete,id,inputMode },ref) => (
     <div style={{display:'flex',alignItems:'center',background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,overflow:'hidden',...sx}}>
       {prefix&&<span style={{padding:'0 11px',fontSize:13,color:C.sub,borderRight:`1px solid ${C.border}`,lineHeight:'41px',whiteSpace:'nowrap'}}>{prefix}</span>}
-      <input ref={ref} type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} onKeyDown={onKeyDown}
-        style={{flex:1,background:'transparent',border:'none',padding:'10px 12px',color:C.text,fontSize:13.5,outline:'none',width:'100%'}}/>
+      <input ref={ref} id={id} aria-label={ariaLabel} autoComplete={autoComplete} inputMode={inputMode} type={type} value={value} onChange={e=>onChange(e.target.value)} placeholder={placeholder} disabled={disabled} autoFocus={autoFocus} onKeyDown={onKeyDown}
+        style={{flex:1,background:'transparent',border:'none',padding:'10px 12px',color:C.text,fontSize:16,outline:'none',width:'100%',minWidth:0}}/>
       {suffix&&<span style={{padding:'0 11px',fontSize:12,color:C.sub,borderLeft:`1px solid ${C.border}`,lineHeight:'41px',whiteSpace:'nowrap'}}>{suffix}</span>}
     </div>
   )
@@ -60,8 +62,8 @@ export const Inp = forwardRef<HTMLInputElement,{value:string;onChange(v:string):
 Inp.displayName='Inp'
 
 // ── Sel ───────────────────────────────────────────────────
-export function Sel({ value,onChange,options,style:sx={} }:{ value:string;onChange(v:string):void;options:{v:string;l:string}[];style?:CSSProperties }) {
-  return <select value={value} onChange={e=>onChange(e.target.value)} style={{width:'100%',background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,padding:'10px 12px',color:C.text,fontSize:13.5,outline:'none',...sx}}>
+export function Sel({ value,onChange,options,style:sx={},ariaLabel,id }:{ value:string;onChange(v:string):void;options:{v:string;l:string}[];style?:CSSProperties;ariaLabel?:string;id?:string }) {
+  return <select id={id} aria-label={ariaLabel} value={value} onChange={e=>onChange(e.target.value)} style={{width:'100%',background:C.sf,border:`1.5px solid ${C.border}`,borderRadius:10,padding:'10px 12px',color:C.text,fontSize:16,outline:'none',...sx}}>
     {options.map(o=><option key={o.v} value={o.v}>{o.l}</option>)}
   </select>
 }
@@ -76,9 +78,9 @@ const VS:Record<string,any> = {
   premium:{bg:`linear-gradient(135deg,${C.gold},#e07800)`,   color:'#1a0800',border:'none',shadow:`0 0 20px ${C.gold}40`},
   outline:{bg:'transparent',                                 color:C.teal,   border:`1.5px solid ${C.teal}50`},
 }
-export function Btn({ children,onClick,v='primary',sm,full,disabled,loading,icon,style:sx={},type='button' }:{ children?:ReactNode;onClick?():void;v?:keyof typeof VS;sm?:boolean;full?:boolean;disabled?:boolean;loading?:boolean;icon?:ReactNode;style?:CSSProperties;type?:'button'|'submit' }) {
+export function Btn({ children,onClick,v='primary',sm,full,disabled,loading,icon,style:sx={},type='button',ariaLabel }:{ children?:ReactNode;onClick?():void;v?:keyof typeof VS;sm?:boolean;full?:boolean;disabled?:boolean;loading?:boolean;icon?:ReactNode;style?:CSSProperties;type?:'button'|'submit';ariaLabel?:string }) {
   const s=VS[v]??VS.primary
-  return <button type={type} onClick={disabled||loading?undefined:onClick} disabled={disabled||loading}
+  return <button type={type} aria-label={ariaLabel} aria-busy={loading||undefined} onClick={disabled||loading?undefined:onClick} disabled={disabled||loading}
     style={{...s,boxShadow:s.shadow??'none',display:'flex',alignItems:'center',justifyContent:'center',gap:5,borderRadius:10,padding:sm?'6px 13px':'11px 20px',fontSize:sm?12:14,fontWeight:800,cursor:disabled||loading?'not-allowed':'pointer',width:full?'100%':undefined,opacity:disabled?.4:1,fontFamily:"'Plus Jakarta Sans',sans-serif",transition:'transform .12s',letterSpacing:'.01em',...sx}}
     onMouseEnter={e=>{if(!disabled&&!loading)(e.currentTarget as HTMLElement).style.transform='translateY(-1px) scale(1.01)'}}
     onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.transform='none'}}>
@@ -98,7 +100,7 @@ export function Spin({ size=28,color=C.teal }:{ size?:number;color?:string }) {
 
 // ── Skeleton ──────────────────────────────────────────────
 export function Skeleton({ w='100%',h=16,r=8 }:{ w?:string|number;h?:number;r?:number }) {
-  return <div style={{width:w,height:h,borderRadius:r,background:`linear-gradient(90deg,${C.muted} 25%,${C.border} 50%,${C.muted} 75%)`,backgroundSize:'200% 100%',animation:'shimmer 1.5s infinite'}}/>
+  return <div aria-hidden="true" style={{width:w,height:h,borderRadius:r,background:`linear-gradient(90deg,${C.muted} 25%,${C.border} 50%,${C.muted} 75%)`,backgroundSize:'200% 100%',animation:'shimmer 1.5s infinite'}}/>
 }
 
 // ── Modal ─────────────────────────────────────────────────
@@ -110,10 +112,10 @@ export function Modal({ title,sub,onClose,children,width=480 }:{ title?:string;s
     return()=>{ document.body.style.overflow=prev; document.removeEventListener('keydown',onKey) }
   },[onClose])
   return <div style={{position:'fixed',inset:0,background:'rgba(0,0,0,.88)',zIndex:600,display:'flex',alignItems:'center',justifyContent:'center',padding:16,backdropFilter:'blur(5px)',animation:'fadeIn .15s ease'}} onClick={onClose}>
-    <div style={{background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:20,maxWidth:width,width:'100%',maxHeight:'90vh',overflowY:'auto',boxShadow:'0 40px 100px rgba(0,0,0,.85)',animation:'fadeUp .22s ease'}} onClick={e=>e.stopPropagation()}>
+    <div role="dialog" aria-modal="true" aria-label={title} style={{background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:20,maxWidth:width,width:'100%',maxHeight:'90vh',overflowY:'auto',boxShadow:'0 40px 100px rgba(0,0,0,.85)',animation:'fadeUp .22s ease'}} onClick={e=>e.stopPropagation()}>
       {(title||sub)&&<div style={{padding:'22px 24px 0'}}><div style={{display:'flex',justifyContent:'space-between',alignItems:'flex-start',marginBottom:20}}>
         <div>{title&&<div style={{fontSize:18,fontWeight:900,color:C.text,fontFamily:FD,letterSpacing:'-.02em'}}>{title}</div>}{sub&&<div style={{fontSize:12,color:C.sub,marginTop:3}}>{sub}</div>}</div>
-        <button onClick={onClose} style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:26,lineHeight:1,padding:'0 0 0 14px',marginTop:-4}}>×</button>
+        <button onClick={onClose} aria-label="Close dialog" style={{background:'none',border:'none',color:C.muted,cursor:'pointer',fontSize:26,lineHeight:1,padding:'0 0 0 14px',marginTop:-4}}>×</button>
       </div></div>}
       <div style={{padding:title?'0 24px 24px':'24px'}}>{children}</div>
     </div>
@@ -136,7 +138,7 @@ export function ToastContainer() {
   const toasts=useToasts(); const {removeToast}=useStore()
   return <>{toasts.map((t,idx)=>{
     const col=t.type==='success'?C.green:t.type==='error'?C.red:C.teal
-    return <div key={t.id} onClick={()=>removeToast(t.id)} style={{position:'fixed',bottom:`${72+idx*58}px`,left:'50%',transform:'translateX(-50%)',zIndex:9999,background:C.card,border:`1.5px solid ${col}44`,borderRadius:14,padding:'11px 18px',display:'flex',alignItems:'center',gap:9,boxShadow:'0 10px 36px rgba(0,0,0,.6)',animation:'slideUp .22s ease',fontWeight:700,fontSize:13.5,color:C.text,maxWidth:320,width:'calc(100% - 40px)',cursor:'pointer',fontFamily:"'Plus Jakarta Sans',sans-serif"}}>
+    return <div key={t.id} role="status" onClick={()=>removeToast(t.id)} style={{position:'fixed',bottom:`${72+idx*58}px`,left:'50%',transform:'translateX(-50%)',zIndex:9999,background:C.card,border:`1.5px solid ${col}44`,borderRadius:14,padding:'11px 18px',display:'flex',alignItems:'center',gap:9,boxShadow:'0 10px 36px rgba(0,0,0,.6)',animation:'slideUp .22s ease',fontWeight:700,fontSize:13.5,color:C.text,maxWidth:320,width:'calc(100% - 40px)',cursor:'pointer',fontFamily:"'Plus Jakarta Sans',sans-serif"}}>
       <span style={{fontSize:16,color:col,flexShrink:0}}>{t.type==='success'?'✓':t.type==='error'?'✗':'ℹ'}</span>{t.msg}
     </div>
   })}</>
@@ -149,11 +151,11 @@ export function NotificationPanel({ onClose }:{ onClose():void }) {
   return <div style={{position:'absolute',right:0,top:42,width:320,background:C.card,border:`1px solid ${C.borderHi}`,borderRadius:16,boxShadow:'0 22px 55px rgba(0,0,0,.75)',zIndex:300,overflow:'hidden',animation:'fadeUp .18s ease'}}>
     <div style={{padding:'12px 16px',borderBottom:`1px solid ${C.border}`,display:'flex',justifyContent:'space-between',alignItems:'center'}}>
       <span style={{fontSize:13.5,fontWeight:800,color:C.text}}>Notifications</span>
-      {notifications.some(n=>!n.read)&&<span onClick={()=>{markRead('all');onClose()}} style={{fontSize:11.5,color:C.teal,cursor:'pointer',fontWeight:700}}>Mark all read</span>}
+      {notifications.some(n=>!n.read)&&<button type="button" onClick={()=>{markRead('all');onClose()}} style={{background:'none',border:'none',fontSize:11.5,color:C.teal,cursor:'pointer',fontWeight:700,fontFamily:'inherit'}}>Mark all read</button>}
     </div>
     <div style={{maxHeight:360,overflowY:'auto'}}>
       {notifications.length===0&&<div style={{padding:'28px 16px',textAlign:'center',fontSize:13,color:C.muted}}>No notifications yet</div>}
-      {notifications.map(n=><div key={n.id} onClick={()=>{markRead(n.id);onClose()}} style={{padding:'12px 16px',borderBottom:`1px solid ${C.border}`,background:n.read?'transparent':`${C.teal}04`,cursor:'pointer'}} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.background='#161e2e'} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.background=n.read?'transparent':`${C.teal}04`}>
+      {notifications.map(n=><button type="button" key={n.id} onClick={()=>{markRead(n.id);onClose()}} style={{display:'block',width:'100%',textAlign:'left',fontFamily:'inherit',padding:'12px 16px',border:'none',borderBottom:`1px solid ${C.border}`,background:n.read?'transparent':`${C.teal}04`,cursor:'pointer'}} onMouseEnter={e=>(e.currentTarget as HTMLElement).style.background='#161e2e'} onMouseLeave={e=>(e.currentTarget as HTMLElement).style.background=n.read?'transparent':`${C.teal}04`}>
         <div style={{display:'flex',gap:9,alignItems:'flex-start'}}>
           <span style={{fontSize:15,lineHeight:1.4,flexShrink:0}}>{ICON[n.type]??'•'}</span>
           <div style={{flex:1,minWidth:0}}>
@@ -163,7 +165,7 @@ export function NotificationPanel({ onClose }:{ onClose():void }) {
           </div>
           {!n.read&&<div style={{width:7,height:7,borderRadius:'50%',background:C.teal,flexShrink:0,marginTop:4}}/>}
         </div>
-      </div>)}
+      </button>)}
     </div>
   </div>
 }

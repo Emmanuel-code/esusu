@@ -1,6 +1,9 @@
-# Susu App — Company-Grade West African Rotating Savings Platform
+# eSusu — Rotating Savings Platform (Ghana-first)
 
-A full-stack Next.js 14 application for managing rotating savings groups (Susu/tontine/njangi) across West Africa.
+A full-stack Next.js 14 application for rotating savings groups
+(susu / tontine / njangi): members contribute each round, one member
+collects the pot, and the rotation continues until everyone has
+collected. Money moves through Paystack (mobile money, GHS).
 
 ---
 
@@ -10,64 +13,74 @@ A full-stack Next.js 14 application for managing rotating savings groups (Susu/t
 |---|---|
 | Frontend | Next.js 14 App Router, React 18, TypeScript |
 | State | Zustand + TanStack React Query |
-| Database | Supabase (Postgres + Realtime + Storage) |
-| Auth | Phone OTP (Twilio) + Google OAuth (Supabase) |
-| Payments | Paystack inline + webhooks |
-| ID Verify | Smile Identity |
-| SMS | Africa's Talking |
-| AI | Claude (claude-sonnet-4-20250514) |
-| Deploy | Vercel (cron via vercel.json) |
+| Database | Supabase (Postgres + Storage), RLS hardened in migration 007 |
+| Auth | Phone OTP via Africa's Talking SMS, email/password, Google OAuth (Supabase). App JWTs (HS256) expire after **7 days**; Supabase tokens are also accepted by the API |
+| Payments | Paystack initialize + HMAC-verified webhooks + transfers |
+| ID Verify | **Manual admin review** (upload → admin approves/rejects). Smile Identity is not integrated; its webhook returns 503 unless `SMILE_WEBHOOK_SECRET` is configured |
+| SMS | Africa's Talking (live username required in production; sandbox is refused) |
+| AI | Claude advisor, **Premium only** (model via `ANTHROPIC_MODEL`) |
+| Deploy | Vercel (daily cron via `vercel.json`) |
 
 ---
 
 ## Quick Start
 
 ```bash
-# 1. Copy and fill env vars
-cp .env.example .env.local
-
-# 2. Install
+cp .env.example .env.local   # fill in every required variable
 npm install
-
-# 3. Start Supabase locally
-npx supabase start
-
-# 4. Run migrations (creates all tables + stored procedures)
-npx supabase db push
-
-# 5. Seed dev data
-npm run db:seed
-
-# 6. Start dev server
-npm run dev
-# → http://localhost:3000
+npx supabase start           # local Supabase
+npx supabase db push         # migrations 001–007
+npm run db:seed              # local only — refuses non-localhost URLs
+npm run dev                  # http://localhost:3000
 ```
 
 ---
 
-## Required Environment Variables
+## Environment Variables
 
-See `.env.example` for all variables. Key ones:
+See `.env.example` for the full list. Key ones:
 
-- `JWT_SECRET` — at least 32 random characters
-- `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` + `SUPABASE_SERVICE_ROLE_KEY`
+- `JWT_SECRET` — at least 32 random characters (shorter = auth fails closed)
+- `NEXT_PUBLIC_SUPABASE_URL` + `NEXT_PUBLIC_SUPABASE_ANON_KEY` + `SUPABASE_SERVICE_ROLE_KEY` (server-only)
 - `PAYSTACK_SECRET_KEY` + `NEXT_PUBLIC_PAYSTACK_PUBLIC_KEY`
-- `TWILIO_ACCOUNT_SID` + `TWILIO_AUTH_TOKEN` + `TWILIO_VERIFY_SERVICE_SID`
-- `AFRICAS_TALKING_API_KEY` + `AFRICAS_TALKING_USERNAME`
-- `ANTHROPIC_API_KEY`
-- `CRON_SECRET` — random string for securing `/api/cron/daily`
+- `AFRICAS_TALKING_USERNAME` + `AFRICAS_TALKING_API_KEY`
+- `ANTHROPIC_API_KEY` (Premium AI advisor)
+- `CRON_SECRET` — required; `/api/cron/daily` fails closed when unset
+- `SMILE_WEBHOOK_SECRET` — optional; leave unset for manual ID review
 
 ---
 
 ## Business Rules
 
-1. **Collector exempt** — The collecting member does NOT pay their own round
-2. **Installment payments** — Members can partially pay; balance carries forward
-3. **Premium early withdrawal** — Premium members can draw from what others have already paid in (not the full pot)
-4. **Auto-start** — Group activates automatically once all slots fill AND all collateral is confirmed
-5. **No new members** — Once cycle is `active`, no new members allowed (waitlist only)
-6. **Forfeit debt** — If a member exits after collecting: debt = remaining rounds × contribution; collateral seized
-7. **Trust score** — 0–100: +3 full payment, +1 partial, −35 forfeit, −10 voluntary exit
+1. **Collector exempt** — the collecting member does not pay their own
+   round, so **pot = amount × (active members − 1)**.
+2. **Installments** — members may partially pay; the server caps every
+   charge at the amount still due.
+3. **Server-derived amounts** — clients never set charge amounts or
+   types beyond `contribution | collateral | late_fee | premium`.
+   Premium is **GH₵49/month or GH₵399/year**, priced server-side.
+4. **Payout** — completing a round transfers
+   `collected − already withdrawn − commission` to the collector's
+   default MoMo method. Commission is 2% of the gross pot, **0% for
+   Premium collectors**. No payment method or insufficient collected
+   funds → the round stays open.
+5. **Premium early withdrawal** — Premium members may draw only from
+   what others have already paid in; pending withdrawals reserve funds.
+6. **Auto-start** — a group activates when all slots fill and all
+   collateral is confirmed (collateral of GH₵0 counts as paid).
+   Due dates follow the group frequency (daily/weekly/biweekly/monthly).
+7. **No new members mid-cycle** — joins, invites and waitlist
+   promotions only happen while the group is `filling`. Invited users
+   are never force-enrolled; they accept via the join flow.
+8. **Exit / forfeit debt** — exiting after collecting records
+   debt = rounds remaining after the current round × contribution.
+   Exiting before collecting leaves any collateral refund **pending**
+   admin processing (it is not paid automatically).
+9. **Late fees** — applied once after the grace period, cleared when
+   the contribution is paid in full.
+10. **Trust score** — 0–100: base 50 + up to 30 for on-time rate +
+    up to 15 for rounds completed + up to 5 for payment streak
+    − 20 per forfeit.
 
 ---
 
@@ -75,50 +88,44 @@ See `.env.example` for all variables. Key ones:
 
 | Method | Route | Description |
 |---|---|---|
-| POST | `/api/auth/send-otp` | Send OTP via Twilio (AT fallback) |
-| POST | `/api/auth/verify-otp` | Verify OTP + issue 30-day JWT |
-| GET | `/api/groups` | List user's groups (two-step query) |
-| POST | `/api/groups` | Create group |
-| GET | `/api/groups/:id` | Group detail with members, rounds, contributions |
-| POST | `/api/groups/:id/invite` | Invite member (pending invite if user not found) |
-| POST | `/api/groups/:id/exit` | Exit/forfeit member with debt calculation |
-| POST | `/api/groups/:id/mark-paid` | Admin mark contribution as paid |
-| POST | `/api/groups/:id/promote` | Promote waitlist member |
-| POST | `/api/groups/:id/complete-round` | Advance to next round |
-| POST | `/api/groups/join` | Join by invite code |
-| POST | `/api/payments/initiate` | Init Paystack transaction |
-| GET | `/api/payments/status/:ref` | Poll payment status |
-| POST | `/api/payments/withdraw` | Premium early withdrawal |
-| GET | `/api/payments/history` | Transaction history |
-| GET | `/api/payments/callback` | Paystack redirect handler |
-| GET | `/api/users/profile` | Get profile |
-| PATCH | `/api/users/profile` | Update name / avatar URL |
-| POST | `/api/users/verify-id` | Submit ID via Smile Identity |
-| POST | `/api/users/upload-avatar` | Upload avatar to Supabase Storage |
-| GET | `/api/users/payment-methods` | List payment methods |
-| POST | `/api/users/payment-methods` | Add payment method |
+| POST | `/api/auth/send-otp` | Send OTP via Africa's Talking SMS |
+| POST | `/api/auth/verify-otp` | Verify OTP (5-attempt lockout) + issue 7-day JWT |
+| POST | `/api/auth/login` / `/api/auth/signup` | Email auth + 7-day JWT |
+| POST | `/api/auth/link-phone` | OTP-verified phone link/change |
+| GET/POST | `/api/groups` | List my active groups / create group |
+| GET | `/api/groups/:id` | Group detail (active members only) |
+| POST | `/api/groups/:id/invite` | Pending invite (accept via join) |
+| POST | `/api/groups/:id/exit` | Exit/forfeit with debt calculation |
+| POST | `/api/groups/:id/mark-paid` | Admin records a cash payment (capped at due) |
+| POST | `/api/groups/:id/promote` | Promote waitlist member (filling only) |
+| POST | `/api/groups/:id/complete-round` | Pay out collector via Paystack transfer |
+| POST | `/api/groups/join` | Join by invite code (filling only) |
+| POST | `/api/payments/initiate` | Init Paystack charge (server-derived amount) |
+| GET | `/api/payments/status/:ref` | Poll own payment status |
+| POST | `/api/payments/withdraw` | Premium early withdrawal (transfer) |
+| GET | `/api/payments/history` | Own transaction history |
+| GET | `/api/payments/callback` | Paystack redirect — display only, never mutates |
+| GET/PATCH | `/api/users/profile` | Profile (whitelisted fields; phone via OTP flow) |
+| POST | `/api/users/verify-id` | Submit ID for manual review (private bucket) |
+| POST | `/api/users/upload-avatar` | Upload avatar |
+| GET/POST | `/api/users/payment-methods` | List / add payment methods |
 | DELETE | `/api/users/payment-methods/:id` | Remove method |
 | GET | `/api/users/notifications` | List notifications |
-| PATCH | `/api/users/notifications/:id/read` | Mark one read |
-| PATCH | `/api/users/notifications/read-all` | Mark all read |
-| POST | `/api/ai` | Claude AI advisor (20 req/hr rate limit) |
-| POST | `/api/webhooks/paystack` | HMAC-verified Paystack events |
-| POST | `/api/webhooks/smile` | Smile Identity verification results |
-| GET | `/api/cron/daily` | Daily: late fees, reminders, premium expiry |
+| PATCH | `/api/users/notifications/:id/read`, `/read-all` | Mark read |
+| POST | `/api/ai` | Claude advisor (Premium, 20 req/hr) |
+| GET | `/api/admin/overview` etc. | Admin only (`is_admin` checked server-side) |
+| POST | `/api/webhooks/paystack` | HMAC-verified Paystack events (amount + currency checked) |
+| POST | `/api/webhooks/smile` | 503 unless `SMILE_WEBHOOK_SECRET` configured |
+| GET | `/api/cron/daily` | Late fees, reminders, premium expiry, payout reconciliation |
 
 ---
 
 ## Testing
 
 ```bash
-# Unit tests (business logic — no env vars needed)
-npm test
-
-# E2E tests (requires dev server running)
-npm run test:e2e
-
-# E2E with UI
-npm run test:e2e:ui
+npm test            # unit tests (business logic + phone normalization)
+npx tsc --noEmit    # type check
+npm run test:e2e    # Playwright (requires dev server)
 ```
 
 ---
@@ -126,66 +133,30 @@ npm run test:e2e:ui
 ## Deploy to Production
 
 ```bash
-# 1. Push to Vercel
-vercel --prod
-
-# 2. Set all env vars in Vercel dashboard
-
-# 3. Run migrations against prod Supabase
+vercel --prod       # set all env vars in the Vercel dashboard first
 npx supabase db push --project-ref your-project-ref
-
-# 4. Cron job runs daily at 08:00 UTC automatically via vercel.json
 ```
 
----
+The daily cron runs via `vercel.json` and requires `CRON_SECRET`.
 
 ## Google Authentication Setup
 
-To use Google Sign-in, you must configure the provider in your Supabase Dashboard:
+1. **Google Cloud Console** — create an OAuth 2.0 Web client; add
+   `https://your-project-ref.supabase.co/auth/v1/callback` as an
+   authorized redirect URI.
+2. **Supabase Dashboard → Authentication → Providers → Google** —
+   enable it with the client ID/secret and set the site redirect URL.
 
-1.  **Google Cloud Console**:
-    -   Create a project and go to "APIs & Services" > "Credentials".
-    -   Create an "OAuth 2.0 Client ID" for a "Web application".
-    -   Add `https://your-project-ref.supabase.co/auth/v1/callback` to the **Authorized redirect URIs**.
-    -   Note down your **Client ID** and **Client Secret**.
+## Database Functions
 
-2.  **Supabase Dashboard**:
-    -   Go to **Authentication** > **Providers** > **Google**.
-    -   Enable the provider and paste your Client ID and Client Secret.
-    -   Set the redirect URL in Site Settings to follow your environment (e.g. `https://susu.vercel.app/auth/callback`).
+- `handle_new_user()` — trigger creating a `public.users` profile on signup
+- `recalculate_trust_score(user_id)` — trust formula above
+- `maybe_start_group(group_id)` — auto-start when full + collateral ready
+- `advance_to_next_round(group_id)` — next collector, frequency due date,
+  skips exited positions, completes the cycle at the end
+- `increment_rate_limit(key, max, window_ms)` — atomic rate limiting
 
----
-
-## Environment Differentiation
-
-The app automatically detects if it's running in **Development** or **Production** mode:
-
-- **Development Mode**:
-  - Displays a "DEVELOPMENT MODE" badge in the UI.
-  - Admin dashboard shows a "DEVELOPMENT" tag.
-  - Dynamic URLs (sitemap/robots) point to `localhost:3000`.
-- **Production Mode**:
-  - No development badges.
-  - System logs and metrics reflect live data.
-  - Dynamic URLs point to your Vercel custom domain.
-
----
-
-## Database Stored Procedures & Triggers
-
-- `handle_new_user()` — (Trigger) Automatically creates a `public.users` profile when a user signs up via any method.
-
-- `recalculate_trust_score(user_id)` — Recalculates and persists trust score
-- `maybe_start_group(group_id)` — Auto-starts group if full + all collateral paid
-- `advance_to_next_round(group_id)` — Advances cycle or marks complete
-
----
-
-## Supabase Realtime Subscriptions
-
-The app subscribes to:
-- `group_members` — member status changes
-- `round_contributions` — payment updates
-- `group_logs` — new activity
-- `transactions` — payment confirmations
-- `notifications` — new notifications for current user
+Security-definer functions are executable by the service role only;
+direct anon/authenticated access cannot change privileged profile
+fields, insert notifications, or read OTP/rate-limit/revenue tables
+(migration `007_security_hardening.sql`).

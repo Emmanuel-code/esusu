@@ -1,64 +1,39 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
-import { apiOk, apiErr, requireAuth, toCamel } from '@/lib/api-helpers'
-import { createServiceSupabase } from '@/lib/supabase/service'
-import bcrypt from 'bcryptjs'
+import { apiOk, apiErr, requireAuth, rateLimit, clientIp, toCamel } from '@/lib/api-helpers'
+import { normalizePhone } from '@/lib/phone'
+import { verifyOtpCode } from '@/lib/otp'
 
-const schema = z.object({ phone: z.string().min(7), countryCode: z.string(), code: z.string().length(6) })
+const schema = z.object({ phone: z.string().min(7).max(20), countryCode: z.string().regex(/^\+\d{1,4}$/), code: z.string().regex(/^\d{6}$/) })
 
 export async function POST(req: NextRequest) {
   const auth = await requireAuth(req)
   if (auth.ok === false) return auth.response
-  const { userId } = auth
-  
-  const body = await req.json().catch(() => null)
-  const p = schema.safeParse(body)
+  const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr('Invalid data', 400)
-  
-  const { phone, countryCode, code } = p.data
-  const digits = phone.replace(/\D/g, '')
-  const full = `${countryCode}${digits.startsWith('0') ? digits.slice(1) : digits}`
+  const full = normalizePhone(p.data.countryCode, p.data.phone)
+  if (!full) return apiErr('Invalid phone number for that country code', 400)
 
-  const supa = createServiceSupabase()
+  if (!(await rateLimit(`link-phone:${auth.userId}:${clientIp(req)}`, 10, 15 * 60 * 1000, { failClosed: true })))
+    return apiErr('Too many attempts. Request a new code.', 429)
 
-  // 1. Verify OTP
-  const { data: potentialTokens } = await supa
-    .from('otp_tokens')
-    .select('*')
-    .eq('phone', full)
-    .eq('used', false)
-    .gt('expires_at', new Date().toISOString())
-    .order('created_at', { ascending: false })
-    .limit(3)
+  const supa = auth.supabase
+  const { data: clash } = await supa.from('users').select('id').eq('phone', full).neq('id', auth.userId).maybeSingle()
+  if (clash) return apiErr('This phone number is already linked to another account', 400)
 
-  if (!potentialTokens || potentialTokens.length === 0) return apiErr('Invalid or expired code', 401)
+  const otp = await verifyOtpCode(supa, full, p.data.code)
+  if (otp.ok === false) return apiErr(otp.message, otp.status)
 
-  let validToken = null
-  for (const token of potentialTokens) {
-    if (await bcrypt.compare(code, token.token_hash)) { validToken = token; break }
-  }
-  if (!validToken) return apiErr('Invalid code', 401)
-
-  // 2. Mark token as used
-  await supa.from('otp_tokens').update({ used: true }).eq('id', validToken.id)
-
-  // 3. Update User Profile
   const { data: profile, error: updateError } = await supa.from('users')
-    .update({ phone: full, country_code: countryCode })
-    .eq('id', userId)
-    .select()
-    .single()
-
+    .update({ phone: full, country_code: p.data.countryCode })
+    .eq('id', auth.userId).select().single()
   if (updateError) {
     if (updateError.code === '23505') return apiErr('This phone number is already linked to another account', 400)
     return apiErr('Failed to link phone number', 500)
   }
 
-  // 4. Update Supabase Auth metadata
-  await supa.auth.admin.updateUserById(userId, {
-    phone: full, // Try to set it as the primary phone
-    user_metadata: { phone: full }
-  })
+  await supa.auth.admin.updateUserById(auth.userId, { phone: full, user_metadata: { phone: full } })
+    .catch(() => null) // profile row is the source of truth
 
   return apiOk({ user: toCamel(profile) })
 }

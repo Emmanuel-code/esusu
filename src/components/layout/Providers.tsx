@@ -2,8 +2,25 @@
 // src/components/layout/Providers.tsx
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { ReactQueryDevtools } from '@tanstack/react-query-devtools'
-import { useState } from 'react'
-import { ToastContainer } from '@/components/ui'
+import { useEffect, useState } from 'react'
+import { ToastContainer, ErrorBoundary } from '@/components/ui'
+
+function OfflineBanner() {
+  const [offline, setOffline] = useState(false)
+  useEffect(() => {
+    const update = () => setOffline(!navigator.onLine)
+    update()
+    window.addEventListener('online', update)
+    window.addEventListener('offline', update)
+    return () => { window.removeEventListener('online', update); window.removeEventListener('offline', update) }
+  }, [])
+  if (!offline) return null
+  return (
+    <div role="alert" style={{ position: 'fixed', top: 0, left: 0, right: 0, zIndex: 10000, background: '#3d2800', color: '#f5a623', textAlign: 'center', padding: '8px 14px', fontSize: 13, fontWeight: 700 }}>
+      You are offline. Changes will not save until your connection returns.
+    </div>
+  )
+}
 
 export function Providers({ children }: { children: React.ReactNode }) {
   const [qc] = useState(() => new QueryClient({
@@ -18,8 +35,11 @@ export function Providers({ children }: { children: React.ReactNode }) {
   }))
   return (
     <QueryClientProvider client={qc}>
-      {children}
-      <ToastContainer />
+      <ErrorBoundary>
+        <OfflineBanner />
+        {children}
+        <ToastContainer />
+      </ErrorBoundary>
       {process.env.NODE_ENV === 'development' && <ReactQueryDevtools initialIsOpen={false} buttonPosition="bottom-left" />}
     </QueryClientProvider>
   )

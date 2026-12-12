@@ -1,10 +1,55 @@
+import { createHmac, randomBytes, timingSafeEqual } from 'crypto'
+import axios from 'axios'
+import { toGhanaLocalAccount } from '@/lib/phone'
+
 const PS_BASE = 'https://api.paystack.co'
-const PS_KEY = () => process.env.PAYSTACK_SECRET_KEY!
+const PS_KEY = () => process.env.PAYSTACK_SECRET_KEY ?? ''
 const PS_HDR = () => ({ Authorization: `Bearer ${PS_KEY()}`, 'Content-Type': 'application/json' })
 
-const MOMO_CODES: Record<string, string> = {
+/**
+ * ambiguous=true means we cannot tell whether Paystack acted (network
+ * error, timeout, 5xx). Callers must NOT mark such transfers failed —
+ * the webhook / a later status check is the source of truth.
+ */
+export class PaystackError extends Error {
+  ambiguous: boolean
+  status?: number
+  constructor(message: string, opts?: { ambiguous?: boolean; status?: number }) {
+    super(message)
+    this.ambiguous = opts?.ambiguous ?? false
+    this.status = opts?.status
+  }
+}
+
+async function psFetch(path: string, init?: RequestInit): Promise<any> {
+  if (!PS_KEY()) throw new PaystackError('Paystack is not configured', { ambiguous: false })
+  let r: Response
+  try {
+    r = await fetch(`${PS_BASE}${path}`, {
+      ...init,
+      headers: { ...PS_HDR(), ...(init?.headers ?? {}) },
+      signal: AbortSignal.timeout(20000),
+    })
+  } catch (e) {
+    throw new PaystackError(`Paystack network error: ${(e as Error).message}`, { ambiguous: true })
+  }
+  const json = await r.json().catch(() => null)
+  if (!r.ok || json?.status === false) {
+    // 4xx with a Paystack error body = definite rejection. 5xx / no body
+    // = outcome unknown.
+    const definite = r.status >= 400 && r.status < 500 && json?.status === false
+    throw new PaystackError(json?.message ?? `Paystack ${r.status}`, { ambiguous: !definite, status: r.status })
+  }
+  return json.data
+}
+
+export const MOMO_CHARGE_CODES: Record<string, string> = {
   'MTN MoMo': 'mtn', 'Vodafone Cash': 'vodafone',
   'AirtelTigo Money': 'tigo', 'Orange Money': 'orange', 'Wave': 'wave',
+}
+export const MOMO_TRANSFER_CODES: Record<string, string> = {
+  'MTN MoMo': 'MTN', 'Vodafone Cash': 'VOD', 'AirtelTigo Money': 'ATL',
+  mtn: 'MTN', vodafone: 'VOD', tigo: 'ATL', MTN: 'MTN', VOD: 'VOD', ATL: 'ATL',
 }
 
 export const Paystack = {
@@ -19,112 +64,97 @@ export const Paystack = {
       channels: o.channels, metadata: o.metadata,
     }
     if (o.mobileMoneyPhone) body.mobile_money = { phone: o.mobileMoneyPhone, provider: o.mobileMoneyProvider ?? 'mtn' }
-    const r = await fetch(`${PS_BASE}/transaction/initialize`,
-      { method: 'POST', headers: PS_HDR(), body: JSON.stringify(body) })
-    if (!r.ok) throw new Error(`Paystack init ${r.status}`)
-    return (await r.json()).data as { authorization_url: string; access_code: string; reference: string }
+    return psFetch('/transaction/initialize', { method: 'POST', body: JSON.stringify(body) }) as Promise<{ authorization_url: string; access_code: string; reference: string }>
   },
 
   async verifyTransaction(reference: string) {
-    const r = await fetch(`${PS_BASE}/transaction/verify/${reference}`, { headers: PS_HDR() })
-    if (!r.ok) throw new Error(`Paystack verify ${r.status}`)
-    return (await r.json()).data
+    return psFetch(`/transaction/verify/${encodeURIComponent(reference)}`)
   },
 
   async initiateTransfer(o: { amount: number; recipient: string; reason: string; reference: string }) {
-    const r = await fetch(`${PS_BASE}/transfer`, {
-      method: 'POST', headers: PS_HDR(),
+    return psFetch('/transfer', {
+      method: 'POST',
       body: JSON.stringify({
-        source: 'balance', amount: Math.round(o.amount * 100),
-        recipient: o.recipient, reason: o.reason, reference: o.reference
-      })
+        source: 'balance', amount: Math.round(o.amount * 100), currency: 'GHS',
+        recipient: o.recipient, reason: o.reason, reference: o.reference,
+      }),
     })
-    if (!r.ok) throw new Error(`Paystack transfer ${r.status}`)
-    return (await r.json()).data
   },
 
   async createTransferRecipient(o: { type: string; name: string; accountNumber: string; bankCode: string; currency: string }) {
-    const r = await fetch(`${PS_BASE}/transferrecipient`, {
-      method: 'POST', headers: PS_HDR(),
+    return psFetch('/transferrecipient', {
+      method: 'POST',
       body: JSON.stringify({
         type: o.type, name: o.name, account_number: o.accountNumber,
-        bank_code: o.bankCode, currency: o.currency
-      })
-    })
-    if (!r.ok) throw new Error(`Paystack recipient ${r.status}`)
-    return (await r.json()).data as { recipient_code: string }
+        bank_code: o.bankCode, currency: o.currency,
+      }),
+    }) as Promise<{ recipient_code: string }>
   },
 
   verifyWebhookSignature(payload: string, sig: string): boolean {
-    const crypto = require('crypto')
-    const hash = crypto.createHmac('sha512', PS_KEY()).update(payload).digest('hex')
-    return hash === sig
+    const key = PS_KEY()
+    if (!key || !sig) return false
+    const hash = createHmac('sha512', key).update(payload).digest('hex')
+    const a = Buffer.from(hash, 'utf8')
+    const b = Buffer.from(sig, 'utf8')
+    return a.length === b.length && timingSafeEqual(a, b)
   },
 }
 
-// ── Twilio ────────────────────────────────────────────────
-const TW_HDR = () => ({
-  Authorization: 'Basic ' + Buffer.from(
-    `${process.env.TWILIO_ACCOUNT_SID}:${process.env.TWILIO_AUTH_TOKEN}`
-  ).toString('base64'),
-  'Content-Type': 'application/x-www-form-urlencoded',
-})
-
-export const TwilioVerify = {
-  async sendOtp(phone: string) {
-    const r = await fetch(
-      `https://verify.twilio.com/v2/Services/${process.env.TWILIO_VERIFY_SERVICE_SID}/Verifications`,
-      { method: 'POST', headers: TW_HDR(), body: new URLSearchParams({ To: phone, Channel: 'sms' }) }
-    )
-    if (!r.ok) { const e = await r.json(); throw new Error(e.message) }
-    return r.json() as Promise<{ sid: string; status: string }>
-  },
-
-  async verifyOtp(phone: string, code: string) {
-    const r = await fetch(
-      `https://verify.twilio.com/v2/Services/${process.env.TWILIO_VERIFY_SERVICE_SID}/VerificationCheck`,
-      { method: 'POST', headers: TW_HDR(), body: new URLSearchParams({ To: phone, Code: code }) }
-    )
-    if (!r.ok) { const e = await r.json(); throw new Error(e.message) }
-    return r.json() as Promise<{ status: 'approved' | 'pending' | 'canceled' }>
-  },
-
-  async sendSms(to: string, message: string) {
-    const r = await fetch(
-      `https://api.twilio.com/2010-04-01/Accounts/${process.env.TWILIO_ACCOUNT_SID}/Messages.json`,
-      {
-        method: 'POST',
-        headers: TW_HDR(),
-        body: new URLSearchParams({ To: to, From: process.env.TWILIO_PHONE_NUMBER!, Body: message })
-      }
-    )
-    if (!r.ok) { const e = await r.json(); throw new Error(e.message) }
-    return r.json()
-  },
+/**
+ * Get (creating + persisting if needed) a Paystack transfer recipient
+ * code for a saved payment method. Only Ghana MoMo methods can be
+ * auto-registered — we store no bank code for bank methods, so those
+ * fail honestly instead of guessing.
+ */
+export async function ensureTransferRecipient(
+  supabase: any,
+  pm: { id: string; type: string; provider: string; number: string; paystack_authorization_code?: string | null },
+  accountName: string,
+): Promise<string> {
+  if (pm.paystack_authorization_code) return pm.paystack_authorization_code
+  if (pm.type !== 'momo') {
+    throw new PaystackError('Only mobile money payment methods can receive transfers right now. Add a MoMo method and make it your default.', { ambiguous: false })
+  }
+  const accountNumber = toGhanaLocalAccount(pm.number)
+  if (!accountNumber) {
+    throw new PaystackError('Your saved MoMo number is not a valid Ghana number. Update your payment method.', { ambiguous: false })
+  }
+  const bankCode = MOMO_TRANSFER_CODES[pm.provider]
+  if (!bankCode) {
+    throw new PaystackError(`Unsupported MoMo provider: ${pm.provider}`, { ambiguous: false })
+  }
+  const r = await Paystack.createTransferRecipient({
+    type: 'mobile_money', name: accountName || 'Susu Member',
+    accountNumber, bankCode, currency: 'GHS',
+  })
+  await supabase.from('payment_methods')
+    .update({ paystack_authorization_code: r.recipient_code }).eq('id', pm.id)
+  return r.recipient_code
 }
 
-// ── Africa's Talking ──────────────────────────────────────
-const AT_USER = process.env.AFRICAS_TALKING_USERNAME || 'sandbox'
-const AT_API_KEY = process.env.AFRICAS_TALKING_API_KEY!
-const AT_BASE = AT_USER === 'sandbox'
-  ? 'https://api.sandbox.africastalking.com/version1'
-  : 'https://api.africastalking.com/version1'
-
-import axios from 'axios'
-
+// ── Africa's Talking (OTP + reminder SMS) ─────────────────
 export const AfricasTalking = {
   async sendSms(to: string, message: string) {
+    const username = process.env.AFRICAS_TALKING_USERNAME || 'sandbox'
+    const apiKey = process.env.AFRICAS_TALKING_API_KEY
+    if (!apiKey) throw new Error("Africa's Talking is not configured")
+    if (process.env.NODE_ENV === 'production' && username === 'sandbox')
+      throw new Error("Africa's Talking sandbox credentials cannot send SMS in production; set a live AFRICAS_TALKING_USERNAME")
+    const base = username === 'sandbox'
+      ? 'https://api.sandbox.africastalking.com/version1'
+      : 'https://api.africastalking.com/version1'
     try {
-      const r = await axios.post(`${AT_BASE}/messaging`, 
-        new URLSearchParams({ username: AT_USER, to, message }).toString(),
+      const r = await axios.post(`${base}/messaging`,
+        new URLSearchParams({ username, to, message }).toString(),
         {
           headers: {
-            'apiKey': AT_API_KEY,
-            'Accept': 'application/json',
+            apiKey,
+            Accept: 'application/json',
             'Content-Type': 'application/x-www-form-urlencoded',
           },
           timeout: 10000,
-        }
+        },
       )
       return r.data
     } catch (err: any) {
@@ -139,12 +169,11 @@ export const SmsService = {
     return Promise.allSettled(members.map(m =>
       AfricasTalking.sendSms(
         m.phone,
-        `Hi ${m.name.split(' ')[0]}, your Susu contribution of GHS ${m.amount} for "${m.groupName}" is due ${m.dueDate}. Pay via the app to avoid a late fee.`
-      )
+        `Hi ${m.name.split(' ')[0]}, your Susu contribution of GHS ${m.amount} for "${m.groupName}" is due ${m.dueDate}. Pay via the app to avoid a late fee.`,
+      ),
     ))
   },
 }
 
-
 export const generateReference = (prefix = 'SUU') =>
-  `${prefix}-${Date.now().toString(36).toUpperCase()}-${Math.random().toString(36).slice(2, 6).toUpperCase()}`
+  `${prefix}-${Date.now().toString(36).toUpperCase()}-${randomBytes(6).toString('hex').toUpperCase()}`

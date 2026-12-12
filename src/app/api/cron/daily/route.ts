@@ -1,99 +1,112 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { SmsService } from '@/lib/services'
+import { timingSafeEqualStr, round2 } from '@/lib/api-helpers'
 
 export async function GET(req: NextRequest) {
-  if (req.headers.get('authorization') !== `Bearer ${process.env.CRON_SECRET}`)
+  const secret = process.env.CRON_SECRET
+  if (!secret) return new NextResponse('Cron not configured', { status: 503 }) // fail closed
+  const header = req.headers.get('authorization') ?? ''
+  if (!timingSafeEqualStr(header, `Bearer ${secret}`))
     return new NextResponse('Unauthorized', { status: 401 })
 
   const supa = createServiceSupabase()
   const today = new Date().toISOString().split('T')[0]
-  const stats = { lateFeesApplied: 0, remindersSent: 0, premiumExpired: 0 }
- 
-  // ── 1. Apply late fees ────────────────────────────────────
-  // Fetch contributions where due_date has passed, amount_paid < amount_due, no late fee yet
-  const { data: rounds } = await supa.from('rounds').select('id,group_id,due_date,groups(amount,late_fee,grace_days)')
+  const stats = { lateFeesApplied: 0, lateFeesCleared: 0, remindersSent: 0, premiumExpired: 0, groupsStarted: 0, payoutsReconciled: 0, roundsReopened: 0 }
+
+  // ── 1. Late fees: apply once, clear when contribution is paid ──
+  const { data: rounds } = await supa.from('rounds')
+    .select('id,group_id,due_date,groups(name,amount,late_fee,grace_days)')
     .eq('status', 'open').lt('due_date', today)
   for (const round of rounds ?? []) {
     const g = round.groups as any
-    const graceDue = new Date(round.due_date)
-    graceDue.setDate(graceDue.getDate() + (g.grace_days ?? 5))
-    if (new Date() <= graceDue) continue // still in grace period
-    // Find members who haven't paid in full and haven't had late fee applied
     const { data: contribs } = await supa.from('round_contributions')
       .select('id,member_id,amount_due,amount_paid,late_fee_applied,members:group_members(user_id,status)')
       .eq('round_id', round.id).eq('is_exempt', false)
     for (const c of contribs ?? []) {
       const m = (c as any).members
       if (!m || m.status !== 'active') continue
-      if (Number(c.amount_paid) >= Number(c.amount_due)) continue // paid
-      if (Number(c.late_fee_applied) > 0) continue // already charged
-      await supa.from('round_contributions').update({ late_fee_applied: g.late_fee ?? 0 }).eq('id', c.id)
+      const paidInFull = Number(c.amount_paid) >= Number(c.amount_due)
+      if (paidInFull) {
+        if (Number(c.late_fee_applied) > 0) {
+          // Contribution settled: outstanding late fee is cleared.
+          const { data: cleared } = await supa.from('round_contributions')
+            .update({ late_fee_applied: 0 }).eq('id', c.id).gt('late_fee_applied', 0)
+            .select('id').maybeSingle()
+          if (cleared) stats.lateFeesCleared++
+        }
+        continue
+      }
+      if (!g || Number(g.late_fee) <= 0) continue // no fee configured
+      if (Number(c.late_fee_applied) > 0) continue // already applied (idempotent)
+      const graceDue = new Date(round.due_date)
+      graceDue.setDate(graceDue.getDate() + (g.grace_days ?? 5))
+      if (new Date() <= graceDue) continue
+      // Conditional claim so overlapping cron runs apply it once.
+      const { data: claimed } = await supa.from('round_contributions')
+        .update({ late_fee_applied: g.late_fee }).eq('id', c.id).eq('late_fee_applied', 0)
+        .select('id').maybeSingle()
+      if (!claimed) continue
       await supa.from('notifications').insert({
-        user_id: m.user_id, type: 'reminder',
-        title: '⏰ Late Fee Applied',
-        body: `A late fee of GHS ${g.late_fee} has been added to your contribution for this round.`,
+        user_id: m.user_id, type: 'reminder', title: '⏰ Late Fee Applied',
+        body: `A late fee of GHS ${Number(g.late_fee).toFixed(2)} has been added to your contribution for "${g.name}".`,
       })
       stats.lateFeesApplied++
     }
   }
 
-  // ── 2. Payment reminders ──────────────────────────────────
+  // ── 2. Payment reminders (due tomorrow, unpaid, once per day) ──
   const tomorrow = new Date()
   tomorrow.setDate(tomorrow.getDate() + 1)
   const tomorrowStr = tomorrow.toISOString().split('T')[0]
+  const startOfToday = `${today}T00:00:00.000Z`
   const recentThreshold = new Date(Date.now() - 24 * 60 * 60 * 1000).toISOString()
 
   const { data: dueContribs } = await supa.from('round_contributions')
-    .select('id,amount_due,amount_paid,due_date,member_id,group_members(user_id,groups(name,amount)),round_id')
+    .select('id,amount_due,amount_paid,due_date,member_id,round_id,group_members(user_id,status,groups(id,name,amount))')
     .eq('due_date', tomorrowStr).eq('is_exempt', false)
-  
+
   const reminderBatch: { phone: string; name: string; groupName: string; amount: number; dueDate: string }[] = []
-  
   for (const c of dueContribs ?? []) {
     if (Number(c.amount_paid) >= Number(c.amount_due)) continue
     const gm = (c as any).group_members
-    if (!gm) continue
-    
+    if (!gm || gm.status !== 'active') continue
+    const remaining = round2(Number(c.amount_due) - Number(c.amount_paid))
+    const body = `Your GHS ${remaining.toFixed(2)} contribution for "${gm.groups?.name}" is due tomorrow.`
+
+    const { data: dupe } = await supa.from('notifications').select('id')
+      .eq('user_id', gm.user_id).eq('type', 'reminder').eq('body', body)
+      .gte('created_at', startOfToday).limit(1).maybeSingle()
+    if (dupe) continue
+
     const { data: user } = await supa.from('users')
-      .select('name,phone,last_seen_at')
-      .eq('id', gm.user_id)
-      .single()
-    
-    if (!user?.phone) continue
-
-    // Always send In-App Notification
+      .select('name,phone,last_seen_at').eq('id', gm.user_id).maybeSingle()
     await supa.from('notifications').insert({
-      user_id: gm.user_id, type: 'reminder', title: '🔔 Payment Due Tomorrow',
-      body: `Your GHS ${gm.groups?.amount ?? 0} contribution for "${gm.groups?.name}" is due tomorrow.`,
+      user_id: gm.user_id, type: 'reminder', title: '🔔 Payment Due Tomorrow', body,
+      action_url: gm.groups?.id ? `/groups/${gm.groups.id}` : null,
     })
-
-    // Hybrid: Only batch for SMS if user hasn't been seen recently (last 24h)
-    const isRecentlyActive = user.last_seen_at && user.last_seen_at > recentThreshold
-    if (!isRecentlyActive) {
-      reminderBatch.push({ 
-        phone: user.phone, 
-        name: user.name ?? 'Member', 
-        groupName: gm.groups?.name ?? 'your group', 
-        amount: gm.groups?.amount ?? 0, 
-        dueDate: 'tomorrow' 
+    stats.remindersSent++
+    const isRecentlyActive = user?.last_seen_at && user.last_seen_at > recentThreshold
+    if (user?.phone && !isRecentlyActive) {
+      reminderBatch.push({
+        phone: user.phone, name: user.name ?? 'Member',
+        groupName: gm.groups?.name ?? 'your group', amount: remaining, dueDate: 'tomorrow',
       })
     }
-    
-    stats.remindersSent++
   }
-  
   if (reminderBatch.length > 0) {
-    await SmsService.sendPaymentReminders(reminderBatch).catch(err => {
-      console.error('[CRON] SMS Batch error:', err)
-    })
+    await SmsService.sendPaymentReminders(reminderBatch).catch(err =>
+      console.error('[CRON] SMS batch error:', err))
   }
 
   // ── 3. Expire premium subscriptions ──────────────────────
   const { data: expiredUsers } = await supa.from('users')
     .select('id').eq('is_premium', true).lt('premium_expires_at', new Date().toISOString())
   for (const u of expiredUsers ?? []) {
-    await supa.from('users').update({ is_premium: false, premium_plan: null }).eq('id', u.id)
+    const { data: claimed } = await supa.from('users')
+      .update({ is_premium: false, premium_plan: null })
+      .eq('id', u.id).eq('is_premium', true).select('id').maybeSingle()
+    if (!claimed) continue
     await supa.from('group_members').update({ is_premium: false }).eq('user_id', u.id)
     await supa.from('notifications').insert({
       user_id: u.id, type: 'system', title: 'Premium Expired',
@@ -102,21 +115,68 @@ export async function GET(req: NextRequest) {
     stats.premiumExpired++
   }
 
-  // ── 4. Auto-start groups that are full ────────────────────
-  const { data: fillingGroups } = await supa.from('groups').select('id,max_members').eq('cycle_status', 'filling')
+  // ── 4. Auto-start full groups ────────────────────────────
+  const { data: fillingGroups } = await supa.from('groups')
+    .select('id,max_members').eq('cycle_status', 'filling')
   for (const g of fillingGroups ?? []) {
-    const { count, error: countErr } = await supa.from('group_members')
+    const { count } = await supa.from('group_members')
       .select('id', { count: 'exact', head: true })
       .eq('group_id', g.id).eq('status', 'active').eq('waitlist', false)
-
-    if (countErr) {
-      console.error(`[CRON] Count error for group ${g.id}:`, countErr)
-      continue
-    }
-
+      .eq('collateral_paid', true)
     if ((count ?? 0) >= g.max_members) {
       const { error } = await supa.rpc('maybe_start_group', { p_group_id: g.id })
-      if (error) console.error('RPC Error:', error)
+      if (!error) stats.groupsStarted++
+    }
+  }
+
+  // ── 5. Reconcile claimed payouts (ambiguous transfer outcome) ──
+  const { data: paidRounds } = await supa.from('rounds')
+    .select('id,group_id,round_number,collector_id,groups(current_round,cycle_status)')
+    .eq('status', 'paid_out')
+  for (const round of paidRounds ?? []) {
+    const g = round.groups as any
+    if (!g || g.cycle_status !== 'active' || g.current_round !== round.round_number) continue
+    const { data: payouts } = await supa.from('transactions').select('*')
+      .eq('round_id', round.id).eq('type', 'payout')
+      .order('initiated_at', { ascending: false })
+    const success = (payouts ?? []).find((t: any) => t.status === 'success')
+    const inFlight = (payouts ?? []).some((t: any) => ['pending', 'processing'].includes(t.status))
+    if (success) {
+      const meta = success.metadata as any ?? {}
+      if (!meta.settled) {
+        const commission = round2(Number(meta.commission ?? 0))
+        if (commission > 0) {
+          const { data: existingRev } = await supa.from('platform_revenue').select('id')
+            .eq('source_group_id', round.group_id).eq('type', 'commission')
+            .eq('metadata->>roundId', round.id).maybeSingle()
+          if (!existingRev) {
+            await supa.from('platform_revenue').insert({
+              type: 'commission', amount: commission,
+              source_user_id: success.user_id, source_group_id: round.group_id, source_tx_id: success.id,
+              metadata: { roundId: round.id, roundNumber: round.round_number, grossPot: meta.grossPot, feePercent: meta.feePercent },
+            })
+          }
+        }
+        const { data: collectorUser } = await supa.from('users')
+          .select('rounds_completed,total_collected').eq('id', success.user_id).maybeSingle()
+        if (collectorUser) {
+          await supa.from('users').update({
+            rounds_completed: (collectorUser.rounds_completed ?? 0) + 1,
+            total_collected: round2(Number(collectorUser.total_collected ?? 0) + Number(success.amount)),
+          }).eq('id', success.user_id)
+        }
+        await supa.from('transactions')
+          .update({ metadata: { ...meta, settled: true } }).eq('id', success.id)
+      }
+      await supa.from('group_members').update({ has_collected: true }).eq('id', round.collector_id)
+      await supa.rpc('advance_to_next_round', { p_group_id: round.group_id })
+      stats.payoutsReconciled++
+    } else if (!inFlight && (payouts ?? []).length > 0) {
+      // Every payout attempt failed: reopen so admin can retry.
+      const { data: reopened } = await supa.from('rounds')
+        .update({ status: 'open', payout_date: null })
+        .eq('id', round.id).eq('status', 'paid_out').select('id').maybeSingle()
+      if (reopened) stats.roundsReopened++
     }
   }
 
