@@ -2,6 +2,8 @@ import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, genRef, round2, isPremiumActive } from '@/lib/api-helpers'
 import { Paystack, PaystackError, ensureTransferRecipient } from '@/lib/services'
+import { collectorGate, payoutHoldCheck, refundCollateral, audit } from '@/lib/failsafe-server'
+import { velocityExceeded } from '@/lib/failsafe'
 
 const schema = z.object({ roundId: z.string().uuid().optional() })
 
@@ -69,11 +71,23 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       400)
   }
 
+  // Fail-safe gates: rules re-acceptance, guarantor, cooling period.
+  const gate = await collectorGate(supa, { group, member: collector, memberCount })
+  if (gate) return apiErr(gate, 403)
+  const dayAgo = new Date(Date.now() - 86400000).toISOString()
+  const { count: payoutAttempts } = await supa.from('transactions')
+    .select('id', { count: 'exact', head: true })
+    .eq('user_id', collector.user_id).eq('type', 'payout').gte('initiated_at', dayAgo)
+  if (velocityExceeded('payoutAttemptsPerDay', payoutAttempts ?? 0))
+    return apiErr('Daily payout attempt limit reached (fraud prevention). Try tomorrow or contact support.', 429)
+
   const { data: pm } = await supa.from('payment_methods').select('*')
     .eq('user_id', collector.user_id)
     .order('is_default', { ascending: false }).order('created_at', { ascending: true })
     .limit(1).maybeSingle()
   if (!pm) return apiErr('Collector has no payment method on file. Round stays open.', 400)
+  const hold = await payoutHoldCheck(supa, { userId: collector.user_id, groupId: params.id, pm })
+  if (hold) return apiErr(hold, 409)
 
   // Idempotent claim: only one caller can move open → paid_out.
   const { data: claimed } = await supa.from('rounds')
@@ -148,7 +162,23 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   })
   await supa.from('transactions')
     .update({ metadata: { ...(tx.metadata as any), settled: true } }).eq('id', tx.id)
+  await audit(supa, auth.userId, 'round_completed', {
+    targetType: 'round', targetId: round.id, groupId: params.id,
+    detail: { payout, commission, collectorMemberId: collector.id },
+  })
   await supa.rpc('advance_to_next_round', { p_group_id: params.id })
+  // Cycle finished? Return remaining collateral to clean members.
+  const { data: after } = await supa.from('groups').select('cycle_status').eq('id', params.id).maybeSingle()
+  if (after?.cycle_status === 'complete') {
+    const { data: members } = await supa.from('group_members').select('*')
+      .eq('group_id', params.id).in('status', ['active', 'exited'])
+    for (const m of members ?? []) {
+      if (Number(m.collateral_balance ?? 0) > 0 && !m.default_flag) {
+        await refundCollateral(supa, { group, member: m, reason: 'cycle complete' })
+          .catch(e => console.error('[collateral refund]', e))
+      }
+    }
+  }
 
   return apiOk({
     completed: true, nextRound: group.current_round + 1,

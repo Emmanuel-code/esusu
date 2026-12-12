@@ -11,7 +11,7 @@ export default async function JoinPage({ params }: { params: { code: string } })
   const supa = createServiceSupabase()
   const cleanCode = params.code.toUpperCase()
   const { data: group } = await supa.from('groups')
-    .select('id, name, amount, frequency, collateral, max_members, cycle_status')
+    .select('id, name, amount, frequency, collateral, max_members, cycle_status, late_fee, grace_days, platform_fee_percent, rules_version, pay_before_join, guarantor_required, early_withdrawal_allowed, early_withdrawal_fee_percent, new_member_collect_last, trusted_circle')
     .eq('invite_code', cleanCode)
     .maybeSingle()
 

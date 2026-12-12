@@ -14,6 +14,7 @@ export function LegalPage({ title, children }: { title: string; children: ReactN
           {children}
         </div>
         <nav aria-label="Legal" style={{ display: 'flex', gap: 16, marginTop: 20, fontSize: 13 }}>
+          <Link href="/rules" style={{ color: C.teal }}>Susu Rules</Link>
           <Link href="/privacy" style={{ color: C.teal }}>Privacy</Link>
           <Link href="/terms" style={{ color: C.teal }}>Terms</Link>
           <Link href="/support" style={{ color: C.teal }}>Support</Link>

@@ -71,6 +71,11 @@ export const Paystack = {
     return psFetch(`/transaction/verify/${encodeURIComponent(reference)}`)
   },
 
+  /** Resolve a MoMo/bank account name (fraud name-match check). */
+  async resolveAccount(o: { accountNumber: string; bankCode: string }) {
+    return psFetch(`/bank/resolve?account_number=${encodeURIComponent(o.accountNumber)}&bank_code=${encodeURIComponent(o.bankCode)}`) as Promise<{ account_name?: string; account_number?: string }>
+  },
+
   async initiateTransfer(o: { amount: number; recipient: string; reason: string; reference: string }) {
     return psFetch('/transfer', {
       method: 'POST',

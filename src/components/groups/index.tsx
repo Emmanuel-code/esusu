@@ -64,14 +64,14 @@ export function ExitModal({ group,member,onClose }:{ group:Group;member:GroupMem
           <div>Collateral applied against it: <strong style={{color:C.text}}>−{fmts(group.collateral)}</strong></div>
           <div>Net debt recorded: <strong style={{color:C.red}}>{fmts(netDebt)}</strong></div>
         </div>
-        <p style={{fontSize:12,color:C.sub,lineHeight:1.6,marginTop:8}}>The collateral is not returned. The net debt stays on record and must still be settled with the group.</p>
+        <p style={{fontSize:12,color:C.sub,lineHeight:1.6,marginTop:8}}>Collateral is applied to the debt first, then your guarantor is charged up to their cap. Any remainder stays as a recorded debt; any collateral left over is refunded.</p>
       </>:<>
         <div style={{fontWeight:800,fontSize:13.5,color:C.green,marginBottom:9}}>✓ Exit before collecting</div>
         <div style={{fontSize:13,color:C.sub,lineHeight:2.1}}>
           <div>Paid in this round: <strong style={{color:C.text}}>{fmts(paidIn)}</strong></div>
           <div>Collateral paid: <strong style={{color:C.text}}>{member.collateralPaid?fmts(group.collateral):'Not paid'}</strong></div>
         </div>
-        <p style={{fontSize:12,color:C.sub,lineHeight:1.6,marginTop:8}}>Any refund due is recorded as refund-pending and processed manually — it is <strong style={{color:C.text}}>not sent instantly</strong> when you confirm this exit.</p>
+        <p style={{fontSize:12,color:C.sub,lineHeight:1.6,marginTop:8}}>Collateral remainder is refunded to your MoMo by transfer; if it cannot be sent yet, the app says so plainly and it stays pending.</p>
       </>}
     </div>
     <div style={{marginBottom:16}}><Lbl>Reason (optional)</Lbl><Inp value={reason} onChange={setReason} placeholder="e.g. Financial difficulty, relocation…" ariaLabel="Exit reason (optional)"/></div>
@@ -108,7 +108,10 @@ export function InviteModal({ group,onClose }:{ group:Group;onClose():void }) {
 const EMOJIS=['🌍','💰','👨‍👩‍👧‍👦','💼','🌸','🏘','🤝','💎','🌺','⭐','🎯','🏆','🦁','🌴','💡']
 export function CreateGroupModal({ onClose }:{ onClose():void }) {
   const {mutate:create,isPending}=useCreateGroup()
-  const [f,setF]=useState({name:'',emoji:'🌍',amount:'100',frequency:'monthly',maxMembers:'6',collateral:'50',lateFee:'10',graceDays:'5'})
+  const [f,setF]=useState({name:'',emoji:'🌍',amount:'100',frequency:'monthly',maxMembers:'6',collateral:'100',lateFee:'10',graceDays:'5',earlyWithdrawalFeePercent:'0'})
+  const [rules,setRules]=useState({payBeforeJoin:true,guarantorRequired:true,earlyWithdrawalAllowed:true,newMemberCollectLast:true,trustedCircle:false})
+  const [accepted,setAccepted]=useState(false)
+  const toggle=(k:keyof typeof rules)=>(v:boolean)=>setRules(p=>({...p,[k]:v}))
   const set=(k:string)=>(v:string)=>setF(p=>({...p,[k]:v}))
   return <Modal title="Create Susu Group" sub="Cycle starts automatically when all slots fill" onClose={onClose} width={500}>
     <div style={{marginBottom:12}}><Lbl req>Group Name</Lbl><Inp value={f.name} onChange={set('name')} placeholder="e.g. Kumasi Friends Circle"/></div>
@@ -124,8 +127,29 @@ export function CreateGroupModal({ onClose }:{ onClose():void }) {
       <div style={{color:C.text,fontWeight:700,marginBottom:3}}>ℹ️ Platform Commission: 2.0%</div>
       A small commission is deducted from payouts to cover platform costs. <strong style={{color:C.gold}}>Premium members enjoy 0% payout fees.</strong>
     </div>
-    <div style={{background:`${C.card}`,border:`1px solid ${C.border}`,borderRadius:9,padding:'9px 12px',marginBottom:16,fontSize:11.5,color:C.sub,lineHeight:1.7}}>🔒 <strong style={{color:C.text}}>Auto-Start:</strong> Once all {f.maxMembers||'?'} slots fill and collateral is confirmed, the cycle begins automatically.</div>
-    <Btn full loading={isPending} disabled={!f.name.trim()||!Number(f.amount)||!Number(f.maxMembers)} onClick={()=>{create({name:f.name.trim(),emoji:f.emoji,frequency:f.frequency,amount:Number(f.amount),maxMembers:Number(f.maxMembers),collateral:Number(f.collateral),lateFee:Number(f.lateFee),graceDays:Number(f.graceDays)});onClose()}} icon="✓">Create Group</Btn>
+    <div style={{background:`${C.card}`,border:`1px solid ${C.border}`,borderRadius:9,padding:'9px 12px',marginBottom:12,fontSize:11.5,color:C.sub,lineHeight:1.7}}>🔒 <strong style={{color:C.text}}>Auto-Start:</strong> Once all {f.maxMembers||'?'} slots fill and collateral is confirmed, the cycle begins automatically. Collection order is set by eSusu (proven first, new last) unless you turn that off below.</div>
+    <div style={{marginBottom:12}}>
+      <Lbl>Group rules (you set these; editable until the cycle starts)</Lbl>
+      {([
+        ['payBeforeJoin','Pay before join','Collateral + first contribution upfront; spot activates after payment'],
+        ['guarantorRequired','Guarantor for early collectors','New/low-trust early collectors need an accepted guarantor'],
+        ['newMemberCollectLast','New members collect last','Proven members collect first'],
+        ['earlyWithdrawalAllowed','Early withdrawal allowed','Premium collector may draw paid-in money early'],
+        ['trustedCircle','Trusted / family circle','Lower collateral default, guarantor optional, pot capped until verified+proven. ID rule still applies'],
+      ] as const).map(([k,label,desc])=>(
+        <label key={k} style={{display:'flex',gap:9,alignItems:'flex-start',padding:'8px 10px',background:C.sf,border:`1px solid ${C.border}`,borderRadius:9,marginBottom:7,cursor:'pointer'}}>
+          <input type="checkbox" checked={rules[k]} onChange={e=>toggle(k)(e.target.checked)} style={{marginTop:2,width:16,height:16}}/>
+          <span style={{fontSize:12.5,color:C.sub,lineHeight:1.55}}><strong style={{color:C.text}}>{label}.</strong> {desc}</span>
+        </label>
+      ))}
+      {rules.earlyWithdrawalAllowed&&<div style={{marginTop:8}}><Lbl>Early-withdrawal fee %</Lbl><Inp type="number" value={f.earlyWithdrawalFeePercent} onChange={set('earlyWithdrawalFeePercent')} placeholder="0"/></div>}
+      <p style={{fontSize:11.5,color:C.muted,lineHeight:1.6,marginTop:8}}>Platform minimums you cannot switch off: verified ID before any payout (family included), one account per phone/ID, payout name-match, and collateral of at least one contribution for new/unproven members (half in a trusted circle).</p>
+    </div>
+    <label style={{display:'flex',gap:9,alignItems:'flex-start',fontSize:12.5,color:C.sub,lineHeight:1.6,marginBottom:14,cursor:'pointer'}}>
+      <input type="checkbox" checked={accepted} onChange={e=>setAccepted(e.target.checked)} style={{marginTop:2,width:16,height:16}}/>
+      <span>I accept the <a href="/rules" target="_blank" style={{color:C.teal,fontWeight:700}}>Susu Rules</a> and these group rules. Members will see them plainly before joining.</span>
+    </label>
+    <Btn full loading={isPending} disabled={!accepted||!f.name.trim()||!Number(f.amount)||!Number(f.maxMembers)} onClick={()=>{create({name:f.name.trim(),emoji:f.emoji,frequency:f.frequency,amount:Number(f.amount),maxMembers:Number(f.maxMembers),collateral:Number(f.collateral),lateFee:Number(f.lateFee),graceDays:Number(f.graceDays),earlyWithdrawalFeePercent:Number(f.earlyWithdrawalFeePercent)||0,...rules,acceptedRules:true});onClose()}} icon="✓">Create Group</Btn>
   </Modal>
 }
 
@@ -335,4 +359,201 @@ export function PhoneLinkModal({ onClose }:{ onClose():void }) {
       </>
     )}
   </Modal>
+}
+
+// ── Fail-safe panel: rules, upfront, guarantor, debt ──────
+import { groupsApi } from '@/lib/api'
+import { groupRulesSnapshot, needsGuarantor, CURRENT_RULES_VERSION } from '@/lib/failsafe'
+import type { Group as GroupT } from '@/types'
+
+export function FailsafePanel({ group }: { group: GroupT }) {
+  const { user, addToast } = useStore()
+  const [busy, setBusy] = useState(false)
+  const [pay, setPay] = useState<null | { type: string; amount: number; purpose: string; debtId?: string }>(null)
+  const [guarantorPick, setGuarantorPick] = useState('')
+  const [editOpen, setEditOpen] = useState(false)
+  const me = group.members?.find(m => m.userId === user?.id)
+  const actives = group.members?.filter(m => m.status === 'active' && !m.waitlist) ?? []
+  const requiredVersion = Math.max(group.rulesVersion ?? CURRENT_RULES_VERSION, CURRENT_RULES_VERSION)
+  const needsReaccept = !!me && (me.rulesVersionAccepted ?? 0) < requiredVersion
+  const rules = groupRulesSnapshot({
+    name: group.name, amount: group.amount, frequency: group.frequency,
+    maxMembers: group.maxMembers, collateral: group.collateral,
+    lateFee: group.lateFee, graceDays: group.graceDays,
+    platformFeePercent: group.platformFeePercent,
+    payBeforeJoin: group.payBeforeJoin, guarantorRequired: group.guarantorRequired,
+    earlyWithdrawalAllowed: group.earlyWithdrawalAllowed,
+    earlyWithdrawalFeePercent: group.earlyWithdrawalFeePercent,
+    newMemberCollectLast: group.newMemberCollectLast,
+    trustedCircle: group.trustedCircle, rulesVersion: group.rulesVersion,
+  })
+  const myGuarantor = group.guarantors?.find(g => g.memberId === me?.id && ['pending', 'accepted', 'charged'].includes(g.status))
+  const requestsForMe = group.guarantors?.filter(g => g.guarantorUserId === user?.id && g.status === 'pending') ?? []
+  const iNeedGuarantor = !!me && group.guarantorRequired !== false && !group.trustedCircle && !myGuarantor &&
+    needsGuarantor(me.position, Math.max(actives.length, group.maxMembers), {
+      trustScore: me.user?.trustScore, totalPayments: me.user?.totalPayments,
+      roundsCompleted: me.user?.roundsCompleted,
+    })
+  const myDebts = (group.debts ?? []).filter(d => d.userId === user?.id && d.status === 'open')
+    .map(d => ({ ...d, outstanding: Math.max(0, d.principal - d.seizedOffset - d.repaid) }))
+    .filter(d => d.outstanding > 0)
+  const isAdmin = group.createdBy === user?.id
+
+  const run = async (fn: () => Promise<any>, okMsg: string) => {
+    setBusy(true)
+    try {
+      const res = await fn()
+      if (res?.error) throw new Error(res.error)
+      addToast(okMsg, 'success')
+      setTimeout(() => window.location.reload(), 600)
+    } catch (e: any) { addToast(e?.message || 'Failed', 'error') }
+    finally { setBusy(false) }
+  }
+
+  return (
+    <div style={{ marginBottom: 16 }}>
+      {needsReaccept && (
+        <div role="alert" style={{ background: `${C.orange}10`, border: `1px solid ${C.orange}40`, borderRadius: 12, padding: '13px 15px', marginBottom: 10 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 800, color: C.orange }}>Group rules changed (version {requiredVersion})</div>
+          <ul style={{ margin: '8px 0', paddingLeft: 18, fontSize: 12.5, color: C.sub, lineHeight: 1.6 }}>
+            {rules.summary.map((l, i) => <li key={i}>{l}</li>)}
+          </ul>
+          <Btn sm loading={busy} onClick={() => run(() => groupsApi.acceptRules(group.id, requiredVersion), 'Rules accepted')}>
+            I accept rules version {requiredVersion}
+          </Btn>
+        </div>
+      )}
+      {me?.status === 'pending_payment' && (
+        <div style={{ background: `${C.gold}10`, border: `1px solid ${C.goldD}`, borderRadius: 12, padding: '13px 15px', marginBottom: 10, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: C.gold }}>Pay before join — spot not active yet</div>
+            <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.55 }}>
+              Collateral {fmts(me.collateralDue ?? group.collateral)} + first contribution {fmts(group.amount)} upfront.
+              The first contribution is held and applied to your first round.
+            </div>
+          </div>
+          <Btn sm v="gold" onClick={() => setPay({ type: 'upfront', amount: (me.collateralDue ?? group.collateral) + group.amount, purpose: `Upfront — ${group.name}` })}>
+            Pay {fmts((me.collateralDue ?? group.collateral) + group.amount)}
+          </Btn>
+        </div>
+      )}
+      {requestsForMe.map(g => {
+        const collector = group.members?.find(m => m.id === g.memberId)
+        return (
+          <div key={g.id} style={{ background: `${C.teal}10`, border: `1px solid ${C.teal}40`, borderRadius: 12, padding: '13px 15px', marginBottom: 10 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: C.text }}>Guarantor request</div>
+            <p style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6, margin: '6px 0 10px' }}>
+              Guarantee {collector?.user?.name ?? 'a member'} up to <strong style={{ color: C.text }}>{fmts(g.capAmount)}</strong>.
+              If they collect and then default, you are charged up to that amount — first from your collateral, then as a recorded debt.
+            </p>
+            <div style={{ display: 'flex', gap: 8 }}>
+              <Btn sm loading={busy} onClick={() => run(() => groupsApi.respondGuarantor(group.id, { guarantorId: g.id, accept: true }), 'Guarantee accepted')}>Accept — cover {fmts(g.capAmount)}</Btn>
+              <Btn sm v="ghost" loading={busy} onClick={() => run(() => groupsApi.respondGuarantor(group.id, { guarantorId: g.id, accept: false }), 'Declined')}>Decline</Btn>
+            </div>
+          </div>
+        )
+      })}
+      {iNeedGuarantor && (
+        <div style={{ background: `${C.purple}10`, border: `1px solid ${C.purple}40`, borderRadius: 12, padding: '13px 15px', marginBottom: 10 }}>
+          <div style={{ fontSize: 13.5, fontWeight: 800, color: C.text }}>You need a guarantor to collect early</div>
+          <p style={{ fontSize: 12.5, color: C.sub, lineHeight: 1.6, margin: '6px 0 10px' }}>
+            New/low-trust early collectors need a verified member to guarantee them. No accepted guarantor, no early collection.
+          </p>
+          <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+            <Sel value={guarantorPick} onChange={setGuarantorPick}
+              options={[{ v: '', l: 'Choose a verified member…' },
+                ...actives.filter(m => m.id !== me?.id && m.user?.verificationStatus === 'verified')
+                  .map(m => ({ v: m.id, l: m.user?.name ?? 'Member' }))]} />
+            <Btn sm loading={busy} disabled={!guarantorPick}
+              onClick={() => run(() => groupsApi.requestGuarantor(group.id, { guarantorMemberId: guarantorPick }), 'Guarantor requested')}>
+              Request guarantor
+            </Btn>
+          </div>
+        </div>
+      )}
+      {myGuarantor && (
+        <div style={{ fontSize: 12.5, color: C.sub, marginBottom: 10 }}>
+          Guarantor: <strong style={{ color: C.text }}>{myGuarantor.status}</strong> · cover {fmts(myGuarantor.capAmount)}
+          {myGuarantor.chargedAmount > 0 ? ` · charged ${fmts(myGuarantor.chargedAmount)}` : ''}
+        </div>
+      )}
+      {myDebts.map(d => (
+        <div key={d.id} role="alert" style={{ background: `${C.red}10`, border: `1px solid ${C.red}40`, borderRadius: 12, padding: '13px 15px', marginBottom: 10, display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
+          <div style={{ flex: 1, minWidth: 200 }}>
+            <div style={{ fontSize: 13.5, fontWeight: 800, color: C.red }}>Debt outstanding: {fmts(d.outstanding)}</div>
+            <div style={{ fontSize: 12, color: C.sub, lineHeight: 1.55 }}>{d.reason ?? 'Recorded susu debt.'} You cannot join new groups until cleared.</div>
+          </div>
+          <Btn sm v="danger" onClick={() => setPay({ type: 'debt_repayment', amount: d.outstanding, purpose: `Debt repayment — ${group.name}`, debtId: d.id })}>
+            Repay {fmts(d.outstanding)}
+          </Btn>
+        </div>
+      ))}
+      <details style={{ background: C.sf, border: `1px solid ${C.border}`, borderRadius: 12, padding: '11px 15px', marginBottom: 10 }}>
+        <summary style={{ fontSize: 13, fontWeight: 800, color: C.text, cursor: 'pointer' }}>
+          Group rules (version {rules.rulesVersion}){group.trustedCircle ? ' · Trusted/family circle' : ''}
+        </summary>
+        <ul style={{ margin: '10px 0 4px', paddingLeft: 18, fontSize: 12.5, color: C.sub, lineHeight: 1.65 }}>
+          {rules.summary.map((l, i) => <li key={i} style={{ marginBottom: 5 }}>{l}</li>)}
+        </ul>
+        <a href="/rules" target="_blank" style={{ color: C.teal, fontSize: 12.5, fontWeight: 700 }}>Full Susu Rules</a>
+        {isAdmin && group.cycleStatus === 'filling' && (
+          <div style={{ marginTop: 12 }}>
+            {!editOpen
+              ? <Btn sm v="ghost" onClick={() => setEditOpen(true)}>Edit group rules (admin)</Btn>
+              : <EditRulesForm group={group} busy={busy} run={run} />}
+          </div>
+        )}
+        {isAdmin && group.cycleStatus !== 'filling' && (
+          <p style={{ fontSize: 12, color: C.muted, marginTop: 8 }}>Rules are locked while the cycle is running.</p>
+        )}
+      </details>
+      {pay && me && (
+        <PaymentFlow amount={pay.amount} type={pay.type} purpose={pay.purpose}
+          groupId={group.id} memberId={me.id} debtId={pay.debtId}
+          onClose={() => setPay(null)} onSuccess={() => { setPay(null); setTimeout(() => window.location.reload(), 800) }} />
+      )}
+    </div>
+  )
+}
+
+function EditRulesForm({ group, busy, run }: { group: GroupT; busy: boolean; run: (fn: () => Promise<any>, msg: string) => Promise<void> }) {
+  const [f, setF] = useState({
+    amount: String(group.amount), maxMembers: String(group.maxMembers),
+    collateral: String(group.collateral), lateFee: String(group.lateFee),
+    graceDays: String(group.graceDays),
+    earlyWithdrawalFeePercent: String(group.earlyWithdrawalFeePercent ?? 0),
+  })
+  const [t, setT] = useState({
+    payBeforeJoin: !!group.payBeforeJoin, guarantorRequired: group.guarantorRequired !== false,
+    earlyWithdrawalAllowed: group.earlyWithdrawalAllowed !== false,
+    newMemberCollectLast: group.newMemberCollectLast !== false,
+    trustedCircle: !!group.trustedCircle,
+  })
+  const set = (k: string) => (v: string) => setF(p => ({ ...p, [k]: v }))
+  return (
+    <div>
+      <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 9, marginBottom: 10 }}>
+        {([['amount', 'Contribution (GHS)'], ['maxMembers', 'Max members'], ['collateral', 'Collateral (GHS)'],
+           ['lateFee', 'Late fee (GHS)'], ['graceDays', 'Grace days'], ['earlyWithdrawalFeePercent', 'Early-withdrawal fee %']] as const)
+          .map(([k, l]) => <div key={k}><Lbl>{l}</Lbl><Inp type="number" value={(f as any)[k]} onChange={set(k)} /></div>)}
+      </div>
+      {([['payBeforeJoin', 'Pay before join'], ['guarantorRequired', 'Guarantor for early collectors'],
+         ['newMemberCollectLast', 'New members collect last'], ['earlyWithdrawalAllowed', 'Early withdrawal allowed'],
+         ['trustedCircle', 'Trusted / family circle']] as const).map(([k, l]) => (
+        <label key={k} style={{ display: 'flex', gap: 8, alignItems: 'center', fontSize: 12.5, color: C.sub, marginBottom: 7, cursor: 'pointer' }}>
+          <input type="checkbox" checked={t[k]} onChange={e => setT(p => ({ ...p, [k]: e.target.checked }))} style={{ width: 15, height: 15 }} /> {l}
+        </label>
+      ))}
+      <p style={{ fontSize: 11.5, color: C.muted, lineHeight: 1.6 }}>
+        Saving creates a new rules version — every member must re-accept. Platform minimums (verified ID before payout,
+        one account per phone/ID, payout name-match, new-member collateral floor) cannot be switched off.
+      </p>
+      <Btn sm loading={busy} onClick={() => run(() => groupsApi.editRules(group.id, {
+        amount: Number(f.amount), maxMembers: Number(f.maxMembers),
+        collateral: Number(f.collateral), lateFee: Number(f.lateFee),
+        graceDays: Number(f.graceDays), earlyWithdrawalFeePercent: Number(f.earlyWithdrawalFeePercent) || 0,
+        ...t,
+      }), 'Rules updated — members must re-accept')}>Save new rules version</Btn>
+    </div>
+  )
 }

@@ -15,9 +15,9 @@ const MCODES: Record<string,string> = { 'MTN MoMo':'mtn','Vodafone Cash':'vodafo
 const fmts = (n:number) => `GHS ${Number(n).toLocaleString('en-GH',{maximumFractionDigits:0})}`
 type Step = 'method'|'processing'|'redirecting'|'polling'|'done'|'failed'|'abandoned'
 
-export interface PaymentFlowProps { amount:number;type:string;purpose:string;groupId?:string;roundId?:string;memberId?:string;contributionId?:string;metadata?:Record<string,unknown>;onClose():void;onSuccess(ref:string):void }
+export interface PaymentFlowProps { amount:number;type:string;purpose:string;groupId?:string;roundId?:string;memberId?:string;contributionId?:string;debtId?:string;metadata?:Record<string,unknown>;onClose():void;onSuccess(ref:string):void }
 
-export function PaymentFlow({ amount,type,purpose,groupId,roundId,memberId,contributionId,metadata,onClose,onSuccess }:PaymentFlowProps) {
+export function PaymentFlow({ amount,type,purpose,groupId,roundId,memberId,contributionId,debtId,metadata,onClose,onSuccess }:PaymentFlowProps) {
   const { user }=useStore(); const { data:methods=[] }=usePaymentMethods(); const initiate=useInitiatePayment()
   const [step,setStep]=useState<Step>('method'); const [selPm,setSelPm]=useState(''); const [addNew,setAddNew]=useState(false)
   const [authUrl,setAuthUrl]=useState('')
@@ -35,7 +35,7 @@ export function PaymentFlow({ amount,type,purpose,groupId,roundId,memberId,contr
     setPayErr('')
     const sendNum = national ? `+233${national}` : newNum
     setStep('processing')
-    const { data,error }=await initiate.mutateAsync({ amount,type,groupId,roundId,contributionId,memberId,paymentMethodId:selPm||'__new__',metadata:{ ...(metadata??{}),newMethod:addNew?{type:newType,provider:newProv,number:sendNum}:undefined } })
+    const { data,error }=await initiate.mutateAsync({ amount,type,groupId,roundId,contributionId,memberId,debtId,paymentMethodId:selPm||'__new__',metadata:{ ...(metadata??{}),newMethod:addNew?{type:newType,provider:newProv,number:sendNum}:undefined } })
     if(error||!data){ setPayErr(String(error??'Payment could not be started. Please try again.')); setStep('method'); return }
     setRef(data.reference)
     // Server already initialized this reference with Paystack: redirect to

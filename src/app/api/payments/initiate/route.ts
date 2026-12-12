@@ -9,11 +9,12 @@ const schema = z.object({
   // Client amount is only a hint (installments); the server derives and
   // caps the real charge for every type.
   amount: z.number().positive().max(1000000).optional(),
-  type: z.enum(['contribution', 'collateral', 'late_fee', 'premium']),
+  type: z.enum(['contribution', 'collateral', 'late_fee', 'premium', 'upfront', 'debt_repayment']),
   groupId: uuid.optional(),
   roundId: uuid.optional(),
   contributionId: uuid.optional(),
   memberId: uuid.optional(),
+  debtId: uuid.optional(),
   paymentMethodId: z.string().max(64).optional(),
   note: z.string().max(200).optional(),
   metadata: z.record(z.unknown()).optional(),
@@ -35,7 +36,7 @@ export async function POST(req: NextRequest) {
 
   const p = schema.safeParse(await req.json().catch(() => null))
   if (!p.success) return apiErr(p.error.issues[0].message, 400)
-  const { type, groupId, roundId, contributionId, memberId, paymentMethodId, note } = p.data
+  const { type, groupId, roundId, contributionId, memberId, debtId, paymentMethodId, note } = p.data
   const clientAmount = p.data.amount !== undefined ? round2(p.data.amount) : undefined
   if (clientAmount !== undefined && !is2dp(p.data.amount!)) return apiErr('Amount must have at most 2 decimal places', 400)
   const supa = auth.supabase
@@ -74,7 +75,19 @@ export async function POST(req: NextRequest) {
     newMethod,
   }
 
-  if (type === 'premium') {
+  if (type === 'debt_repayment') {
+    if (!debtId) return apiErr('debtId required', 400)
+    const { data: debt } = await supa.from('member_debts').select('*')
+      .eq('id', debtId).eq('user_id', auth.userId).eq('status', 'open').maybeSingle()
+    if (!debt) return apiErr('Open debt not found for your account', 404)
+    const outstanding = round2(Number(debt.principal) - Number(debt.seized_offset) - Number(debt.repaid))
+    if (outstanding <= 0) return apiErr('Debt already cleared', 400)
+    amount = clientAmount ?? outstanding
+    if (amount > outstanding) return apiErr(`Only GHS ${outstanding.toFixed(2)} of this debt remains`, 400)
+    txGroupId = debt.group_id
+    serverMeta.debtId = debt.id
+    serverMeta.memberId = debt.member_id
+  } else if (type === 'premium') {
     const plan = rawMeta.plan
     if (plan !== 'monthly' && plan !== 'yearly') return apiErr('metadata.plan must be monthly or yearly', 400)
     amount = PREMIUM_PRICES[plan]
@@ -89,15 +102,27 @@ export async function POST(req: NextRequest) {
     if (memberId && memberId !== member.id) return apiErr('memberId does not belong to you', 403)
     if (['exited', 'forfeit', 'suspended'].includes(member.status))
       return apiErr('Your membership is not active', 403)
+    if (member.status === 'pending_payment' && !['collateral', 'upfront'].includes(type))
+      return apiErr('Pay your upfront amount first — your spot is not active yet', 403)
     txGroupId = groupId
     serverMeta.memberId = member.id
     serverMeta.groupId = groupId
 
-    if (type === 'collateral') {
+    if (type === 'collateral' || type === 'upfront') {
       if (group.cycle_status !== 'filling') return apiErr('Collateral is only payable while the group is filling', 400)
-      if (member.collateral_paid) return apiErr('Collateral already paid', 400)
-      amount = round2(Number(group.collateral))
-      if (amount <= 0) return apiErr('This group requires no collateral', 400)
+      if (member.collateral_paid && type === 'collateral') return apiErr('Collateral already paid', 400)
+      // Per-member due (platform floor for new/unproven members).
+      const due = round2(Number(member.collateral_due ?? group.collateral))
+      if (type === 'upfront') {
+        if (!group.pay_before_join) return apiErr('This group does not use pay-before-join', 400)
+        if (member.status !== 'pending_payment') return apiErr('Upfront already paid — your spot is active', 400)
+        amount = round2(due + Number(group.amount))
+        serverMeta.collateralDue = due
+        serverMeta.firstContribution = round2(Number(group.amount))
+      } else {
+        amount = due
+        if (amount <= 0) return apiErr('This group requires no collateral', 400)
+      }
     } else {
       // contribution | late_fee — need the caller's contribution row
       // in the group's current, open round.

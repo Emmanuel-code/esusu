@@ -5,7 +5,7 @@ import { useGroup, useGroupRealtime, useTransactionRealtime, useMarkPaid, useCom
 import { useStore } from '@/store'
 import { Avatar, Bar, Tag, Btn, Spin, Divr, Skeleton, Modal } from '@/components/ui'
 import { PaymentFlow } from '@/components/payments/PaymentFlow'
-import { PremiumModal, WithdrawModal, ExitModal, InviteModal, PhoneLinkModal } from '@/components/groups'
+import { PremiumModal, WithdrawModal, ExitModal, InviteModal, PhoneLinkModal, FailsafePanel } from '@/components/groups'
 import type { GroupMember } from '@/types'
 
 import { motion, AnimatePresence } from 'framer-motion'
@@ -70,6 +70,7 @@ export default function GroupPage() {
         </div>
       </motion.div>
 
+      <FailsafePanel group={group}/>
       {group.cycleStatus==='filling'&&<motion.div variants={vIn} style={{background:`${C.teal}0c`,border:`1px solid ${C.tealD}`,borderRadius:13,padding:'15px 18px',marginBottom:18,display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
         <span style={{fontSize:28}}>⏳</span>
         <div style={{flex:1}}>
@@ -85,8 +86,8 @@ export default function GroupPage() {
 
       {collateralDue&&<motion.div variants={vIn} style={{background:`${C.gold}10`,border:`1px solid ${C.goldD}`,borderRadius:13,padding:'15px 18px',marginBottom:18,display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
         <span style={{fontSize:28}} aria-hidden="true">🔐</span>
-        <div style={{flex:1,minWidth:180}}><div style={{fontSize:14,fontWeight:800,color:C.gold,marginBottom:3}}>Collateral payment needed</div><div style={{fontSize:12,color:C.sub,lineHeight:1.55}}>Pay {fmts(group.collateral)} collateral to secure your spot. The cycle cannot start until every member has paid.</div></div>
-        <Btn sm v="gold" onClick={()=>openAction('collateral')}>Pay Collateral {fmts(group.collateral)}</Btn>
+        <div style={{flex:1,minWidth:180}}><div style={{fontSize:14,fontWeight:800,color:C.gold,marginBottom:3}}>Collateral payment needed</div><div style={{fontSize:12,color:C.sub,lineHeight:1.55}}>Pay {fmts(me?.collateralDue ?? group.collateral)} collateral to secure your spot. The cycle cannot start until every member has paid.</div></div>
+        <Btn sm v="gold" onClick={()=>openAction('collateral')}>Pay Collateral {fmts(me?.collateralDue ?? group.collateral)}</Btn>
       </motion.div>}
       {group.cycleStatus==='active'&&lateFeeDue>0&&me&&<motion.div variants={vIn} style={{background:`${C.red}0c`,border:`1px solid ${C.redD}`,borderRadius:13,padding:'15px 18px',marginBottom:18,display:'flex',gap:12,alignItems:'center',flexWrap:'wrap'}}>
         <span style={{fontSize:28}} aria-hidden="true">⏰</span>
@@ -133,7 +134,7 @@ export default function GroupPage() {
               <div style={{display:'flex',gap:10,alignItems:'center'}}>
                 <Avatar initials={ini(m.user?.name)} size={42} score={m.user?.trustScore} premium={m.isPremium} src={m.user?.avatarUrl??undefined}/>
                 <div style={{flex:1,minWidth:0}}>
-                  <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',marginBottom:2}}><span style={{fontSize:14,fontWeight:800,color:C.text}}>{m.user?.name??'Member'}</span>{isC&&<Tag c={C.gold}>🎯 Collecting</Tag>}{m.isPremium&&!isC&&<Tag c={C.purple} sm>⭐</Tag>}{m.hasCollected&&!isC&&<Tag c={C.blue} sm>Collected</Tag>}</div>
+                  <div style={{display:'flex',alignItems:'center',gap:6,flexWrap:'wrap',marginBottom:2}}><span style={{fontSize:14,fontWeight:800,color:C.text}}>{m.user?.name??'Member'}</span>{isC&&<Tag c={C.gold}>🎯 Collecting</Tag>}{m.isPremium&&!isC&&<Tag c={C.purple} sm>⭐</Tag>}{m.hasCollected&&!isC&&<Tag c={C.blue} sm>Collected</Tag>}{m.defaultFlag&&<Tag c={C.red} sm>⚠ Default</Tag>}</div>
                   <div style={{fontSize:11,color:C.muted}}>#{m.position} · {(m.user?.totalPayments??0)>0?<><span style={{color:tCol(m.user?.trustScore??0)}}>{tLbl(m.user?.trustScore??0)}</span> ({m.user?.trustScore})</>:<span style={{color:C.sub}}>New</span>}</div>
                   {!isC&&group.cycleStatus==='active'&&<div style={{marginTop:6}}><div style={{display:'flex',justifyContent:'space-between',fontSize:11.5,marginBottom:2}}><span style={{color:C.muted}}>Contribution</span><span style={{color:rem>0?C.gold:C.green,fontWeight:700}}>{fmts(m.paidThisRound??0)}/{fmts(group.amount)}{rem>0?` (${fmts(rem)} left)`:' ✓'}</span></div><Bar val={m.paidThisRound??0} max={group.amount} color={rem>0?C.gold:C.green}/></div>}
                   {isC&&mW>0&&<div style={{marginTop:4,fontSize:11.5,color:C.orange}}>Drawn: {fmts(mW)} · Remaining: {fmts(totalPot-mW)}</div>}
@@ -174,7 +175,7 @@ export default function GroupPage() {
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='pay'&&<PaymentFlow amount={group.amount-(modal.m.paidThisRound??0)} type="contribution" purpose={`Round ${group.currentRound} — ${group.name}`} groupId={group.id} roundId={currentRound?.id} contributionId={currentRound?.contributions?.find(c=>c.memberId===modal.m.id)?.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='wd'&&collector&&<WithdrawModal group={group} collector={modal.m} onClose={()=>setModal(null)}/>}
         {modal&&typeof modal==='object'&&'t' in modal&&modal.t==='exit'&&<ExitModal group={group} member={modal.m} onClose={()=>setModal(null)}/>}
-        {modal==='collateral'&&me&&<PaymentFlow amount={group.collateral} type="collateral" purpose={`Collateral — ${group.name}`} groupId={group.id} memberId={me.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
+        {modal==='collateral'&&me&&<PaymentFlow amount={me.collateralDue ?? group.collateral} type="collateral" purpose={`Collateral — ${group.name}`} groupId={group.id} memberId={me.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
         {modal==='latefee'&&me&&currentRound&&<PaymentFlow amount={lateFeeDue} type="late_fee" purpose={`Late fee — ${group.name} Round ${group.currentRound}`} groupId={group.id} roundId={currentRound.id} contributionId={myContrib?.id} memberId={me.id} onClose={()=>setModal(null)} onSuccess={()=>setModal(null)}/>}
         {modal==='invite'&&<InviteModal group={group} onClose={()=>setModal(null)}/>}
         {modal==='premium'&&<PremiumModal onClose={()=>setModal(null)}/>}

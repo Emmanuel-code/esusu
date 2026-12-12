@@ -41,6 +41,7 @@ export default function ProfilePage() {
         <div style={{margin:'14px 11px 0',display:'flex',flexDirection:'column',gap:8}}>
           <Btn sm v="danger" full onClick={logout}>Log out</Btn>
           <div style={{fontSize:11.5,color:C.muted,display:'flex',gap:10,flexWrap:'wrap',padding:'2px 2px 12px'}}>
+            <Link href="/rules" style={{color:C.sub}}>Susu Rules</Link>
             <Link href="/support" style={{color:C.sub}}>Support</Link>
             <Link href="/privacy" style={{color:C.sub}}>Privacy</Link>
             <Link href="/terms" style={{color:C.sub}}>Terms</Link>
@@ -115,6 +116,7 @@ function EditSec({onLinkPhone}:{onLinkPhone():void}) {
 function IDSec() {
   const {user}=useStore(); const {mutate:submit,isPending}=useSubmitId()
   const [selectedDoc, setSelectedDoc] = useState<string | null>(null)
+  const [idNumber, setIdNumber] = useState('')
   const fileRef = useRef<HTMLInputElement>(null)
   
   const ver=VER[user?.verificationStatus as keyof typeof VER]??VER.unverified
@@ -122,6 +124,7 @@ function IDSec() {
 
   const onSelectDoc = (doc: string) => {
     if (isPending) return
+    if (idNumber.replace(/[^a-zA-Z0-9]/g, '').length < 6) return
     setSelectedDoc(doc)
     fileRef.current?.click()
   }
@@ -129,18 +132,19 @@ function IDSec() {
   const onFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0]
     if (file && selectedDoc) {
-      submit({ file, docType: selectedDoc })
+      submit({ file, docType: selectedDoc, idNumber })
     }
   }
 
   return <div style={{maxWidth:460}}>
     <h2 style={{fontSize:21,fontWeight:900,color:C.text,fontFamily:FD,marginBottom:5}}>ID Verification</h2>
-    <p style={{fontSize:13,color:C.sub,marginBottom:18}}>Upload a government-issued ID. An administrator reviews it manually against your profile.</p>
+    <p style={{fontSize:13,color:C.sub,marginBottom:18}}>Upload a government-issued ID. An administrator reviews it manually. <strong style={{color:C.text}}>No verified ID, no payout</strong> — a platform rule in every group, including family. One ID per account.</p>
     <div style={{background:C.card,border:`2px solid ${ver.c}28`,borderRadius:13,padding:17,marginBottom:16}}>
       <div style={{display:'flex',alignItems:'center',gap:11}}><div style={{width:42,height:42,borderRadius:10,background:`${ver.c}16`,border:`1px solid ${ver.c}28`,display:'flex',alignItems:'center',justifyContent:'center',fontSize:20}}>{ver.i}</div><div><div style={{fontSize:14,fontWeight:800,color:ver.c}}>{ver.l}</div><div style={{fontSize:12,color:C.sub}}>{user?.verificationStatus==='pending'?'Under manual review — timing varies, check back here for the result':user?.verificationStatus==='verified'?'Your identity has been verified':'Upload a government-issued ID to get verified'}</div></div></div>
     </div>
     {user?.verificationStatus!=='verified'&&<div style={{background:C.card,border:`1px solid ${C.border}`,borderRadius:13,padding:18}}>
       <div style={{fontSize:14.5,fontWeight:800,color:C.text,marginBottom:12}}>Choose Document</div>
+      <div style={{marginBottom:12}}><Lbl req>ID number (exactly as printed)</Lbl><Inp value={idNumber} onChange={setIdNumber} placeholder="e.g. GHA-000000000-0" ariaLabel="ID number"/></div>
       <input ref={fileRef} type="file" accept="image/*,.pdf" style={{display:'none'}} onChange={onFileChange}/>
       {DOCS.map(doc=><button type="button" key={doc} disabled={isPending} onClick={()=>onSelectDoc(doc)} style={{display:'flex',alignItems:'center',gap:10,width:'100%',textAlign:'left',fontFamily:'inherit',padding:'11px 13px',background:C.sf,border:`1px solid ${C.border}`,borderRadius:9,marginBottom:7,cursor:isPending?'not-allowed':'pointer',opacity:isPending ? 0.5 : 1,transition:'border-color .15s'}} onMouseEnter={e=>{if(!isPending)(e.currentTarget as HTMLElement).style.borderColor=C.teal}} onMouseLeave={e=>{(e.currentTarget as HTMLElement).style.borderColor=C.border}}>
         <span style={{fontSize:18}}>🪪</span><span style={{flex:1,fontSize:13,color:C.text}}>{doc}</span>{isPending && selectedDoc === doc ?<Spin size={16}/>:<span style={{fontSize:12.5,color:C.teal}}>Upload -&gt;</span>}
@@ -235,6 +239,7 @@ function AccountSec() {
         ? <p style={{fontSize:13,color:C.sub,lineHeight:1.65}}>Email us at <a href={`mailto:${supportEmail}`} style={{color:C.teal,fontWeight:700}}>{supportEmail}</a> and include your group name and any payment reference.</p>
         : <p style={{fontSize:13,color:C.sub,lineHeight:1.65}}>A support channel is not configured yet. For group issues, contact your group admin. Keep any payment reference — it is what support will ask for once a channel opens.</p>}
       <div style={{display:'flex',gap:14,marginTop:12,fontSize:13}}>
+        <Link href="/rules" style={{color:C.teal,fontWeight:700}}>Susu Rules</Link>
         <Link href="/support" style={{color:C.teal,fontWeight:700}}>Support page</Link>
         <Link href="/privacy" style={{color:C.teal,fontWeight:700}}>Privacy</Link>
         <Link href="/terms" style={{color:C.teal,fontWeight:700}}>Terms</Link>

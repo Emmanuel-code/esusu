@@ -123,9 +123,9 @@ export default function HomePage() {
           <div style={{ marginBottom: 14 }}><Inp value={joinCode} onChange={v => setJCode(v.toUpperCase())} placeholder="e.g. A1B2C3D4" ariaLabel="Invite code" style={{ fontFamily: "'JetBrains Mono',monospace", letterSpacing: '.1em' }} /></div>
           <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 12.5, color: C.sub, lineHeight: 1.55, marginBottom: 16, cursor: 'pointer' }}>
             <input type="checkbox" checked={joinConfirm} onChange={e => setJoinConfirm(e.target.checked)} style={{ marginTop: 2, width: 16, height: 16, flexShrink: 0 }} />
-            <span>I understand joining is a financial commitment: I will owe the group contribution every round and any collateral the group requires.</span>
+            <span>Next step shows the group exact rules (amount, collateral, order, fees). You accept them there before joining — no join without acceptance.</span>
           </label>
-          <Btn full loading={joining} disabled={joinCode.length < 6 || !joinConfirm} onClick={() => { joinByCode(joinCode, { onSuccess: () => setModal(null) }) }}>Confirm &amp; Join Group</Btn>
+          <Btn full loading={joining} disabled={joinCode.length < 6 || !joinConfirm} onClick={() => { window.location.href = `/join/${encodeURIComponent(joinCode)}` }}>See group rules &amp; join</Btn>
         </Modal>}
       </AnimatePresence>
     </motion.div>

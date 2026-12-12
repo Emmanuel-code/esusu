@@ -170,7 +170,7 @@ export function useUpdateProfile() {
 export function useSubmitId() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: (d: { file: File; docType: string }) => usersApi.submitId(d.file, d.docType),
+    mutationFn: (d: { file: File; docType: string; idNumber: string }) => usersApi.submitId(d.file, d.docType, d.idNumber),
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.profile }); addToast('ID submitted for review', 'success') },
     onError: (e: any) => useStore.getState().addToast(e.message || 'Submission failed', 'error'),
   })
@@ -294,7 +294,7 @@ export function usePromoteWaitlist(groupId: string) {
 export function useJoinByCode() {
   const qc = useQueryClient(); const { addToast } = useStore()
   return useMutation({
-    mutationFn: async (code: string) => { const res = await groupsApi.joinByCode(code); if (res.error) throw new Error(res.error); return res },
+    mutationFn: async (d: { code: string; acceptedRulesVersion: number }) => { const res = await groupsApi.joinByCode(d.code, d.acceptedRulesVersion); if (res.error) throw new Error(res.error); return res },
     onSuccess: () => { qc.invalidateQueries({ queryKey: QK.groups }); addToast('Joined group!', 'success') },
     onError: (e: Error) => useStore.getState().addToast(e.message || 'Invalid invite code', 'error'),
   })

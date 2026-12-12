@@ -1,5 +1,8 @@
 'use client'
 import { useAdminOverview } from '@/hooks'
+import { useEffect, useState } from 'react'
+import { adminApi } from '@/lib/api'
+import { useStore } from '@/store'
 import { Spin } from '@/components/ui'
 import { useRouter } from 'next/navigation'
 
@@ -76,6 +79,7 @@ export default function AdminOverviewPage() {
         </button>
       </div>
 
+      <FraudSection />
       {/* Recent Activity */}
       <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 20, padding: 24 }}>
         <h2 style={{ fontSize: 16, fontWeight: 800, color: C.text, marginBottom: 20, textTransform: 'uppercase', letterSpacing: '0.06em' }}>Recent System Events</h2>
@@ -88,6 +92,64 @@ export default function AdminOverviewPage() {
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+
+function FraudSection() {
+  const { addToast } = useStore()
+  const [data, setData] = useState<{ flags: any[]; holds: any[]; auditLog: any[] } | null>(null)
+  const [busy, setBusy] = useState(false)
+  const load = () => adminApi.fraud().then(r => { if (r.data) setData(r.data as any) })
+  useEffect(() => { load() }, [])
+  const act = async (payload: any) => {
+    const reason = window.prompt('Reason (required, written to the audit log):')
+    if (!reason?.trim()) return
+    setBusy(true)
+    const res: any = await adminApi.fraudAction({ ...payload, reason: reason.trim() })
+    setBusy(false)
+    if (res.error) addToast(res.error, 'error'); else { addToast('Done', 'success'); load() }
+  }
+  if (!data) return null
+  const openFlags = data.flags.filter((f: any) => f.status === 'open')
+  const openHolds = data.holds.filter((h: any) => h.status === 'open')
+  const btn = (label: string, payload: any, color: string) => (
+    <button key={label} disabled={busy} onClick={() => act(payload)}
+      style={{ background: 'none', border: `1px solid ${color}`, color, borderRadius: 8, padding: '4px 10px', fontSize: 11.5, fontWeight: 700, cursor: 'pointer', fontFamily: 'inherit' }}>{label}</button>
+  )
+  return (
+    <div style={{ background: C.card, border: `1px solid ${C.border}`, borderRadius: 20, padding: 24, marginBottom: 40 }}>
+      <h2 style={{ fontSize: 16, fontWeight: 800, color: C.text, marginBottom: 6, textTransform: 'uppercase', letterSpacing: '0.06em' }}>
+        Fraud flags ({openFlags.length} open) · Payout holds ({openHolds.length} open)
+      </h2>
+      <p style={{ fontSize: 12, color: C.sub, marginBottom: 16 }}>Every action needs a reason and is audit-logged. Holds are shown to the user with the reason — never silent.</p>
+      {openFlags.length === 0 && openHolds.length === 0 && <div style={{ color: C.sub, fontSize: 13, marginBottom: 16 }}>Nothing open.</div>}
+      {openHolds.map((h: any) => (
+        <div key={h.id} style={{ borderBottom: `1px solid ${C.border}`, padding: '12px 0' }}>
+          <div style={{ fontSize: 13, color: C.text, fontWeight: 700 }}>Payout hold · GHS {Number(h.amount).toLocaleString()} · {h.user?.name ?? h.user_id}</div>
+          <div style={{ fontSize: 12, color: C.sub, margin: '4px 0 8px' }}>{h.reason}</div>
+          <div style={{ display: 'flex', gap: 8 }}>{btn('Release hold', { holdId: h.id, action: 'release' }, C.teal)}{btn('Reject payout', { holdId: h.id, action: 'reject' }, '#ff4d6d')}</div>
+        </div>
+      ))}
+      {openFlags.map((f: any) => (
+        <div key={f.id} style={{ borderBottom: `1px solid ${C.border}`, padding: '12px 0' }}>
+          <div style={{ fontSize: 13, color: C.text, fontWeight: 700 }}>{f.kind} · {f.user?.name ?? f.user_id ?? '—'}</div>
+          <div style={{ fontSize: 12, color: C.sub, margin: '4px 0 8px' }}>{f.detail}</div>
+          <div style={{ display: 'flex', gap: 8 }}>
+            {btn('Dismiss', { flagId: f.id, action: 'dismiss' }, C.sub)}
+            {btn('Actioned', { flagId: f.id, action: 'actioned' }, C.teal)}
+            {f.user_id && btn('Hold account', { flagId: f.id, action: 'hold_account' }, C.gold)}
+          </div>
+        </div>
+      ))}
+      <h3 style={{ fontSize: 13, fontWeight: 800, color: C.text, margin: '20px 0 8px' }}>Admin audit log (latest)</h3>
+      {data.auditLog.slice(0, 15).map((a: any) => (
+        <div key={a.id} style={{ fontSize: 12, color: C.sub, padding: '5px 0', borderBottom: `1px solid ${C.border}` }}>
+          {new Date(a.created_at).toLocaleString()} · {a.actor?.name ?? a.actor_id} · <strong style={{ color: C.text }}>{a.action}</strong>
+          {a.reason ? ` — ${a.reason}` : ''}
+        </div>
+      ))}
     </div>
   )
 }

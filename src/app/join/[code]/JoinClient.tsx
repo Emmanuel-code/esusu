@@ -3,6 +3,8 @@ import { useState } from 'react'
 import { useRouter } from 'next/navigation'
 import { useJoinByCode, syncTokenFromCookie } from '@/hooks'
 import { Btn } from '@/components/ui'
+import Link from 'next/link'
+import { groupRulesSnapshot, CURRENT_RULES_VERSION } from '@/lib/failsafe'
 
 const C = { bg: '#07090f', card: '#111827', sf: '#0c0f1c', border: '#1e2a3a', teal: '#00c9a7', gold: '#f5a623', text: '#e8ecff', sub: '#7a8aaa', red: '#ff4d6d' }
 const FD = "'Playfair Display',Georgia,serif"
@@ -11,6 +13,10 @@ const fmts = (n: number) => `GH₵ ${Number(n).toLocaleString('en-GH', { maximum
 export interface JoinGroupInfo {
   name: string; amount: number; frequency: string; collateral: number
   max_members: number; cycle_status: string
+  late_fee?: number; grace_days?: number; platform_fee_percent?: number
+  rules_version?: number; pay_before_join?: boolean; guarantor_required?: boolean
+  early_withdrawal_allowed?: boolean; early_withdrawal_fee_percent?: number
+  new_member_collect_last?: boolean; trusted_circle?: boolean
 }
 
 export default function JoinClient({ group, activeCount, code }: { group: JoinGroupInfo; activeCount: number; code: string }) {
@@ -23,11 +29,22 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
   const isFull = activeCount >= group.max_members
   const isActive = group.cycle_status !== 'filling'
   const pot = group.amount * Math.max(0, group.max_members - 1)
+  const rules = groupRulesSnapshot({
+    name: group.name, amount: group.amount, frequency: group.frequency,
+    maxMembers: group.max_members, collateral: group.collateral,
+    lateFee: group.late_fee ?? 0, graceDays: group.grace_days ?? 5,
+    platformFeePercent: group.platform_fee_percent,
+    payBeforeJoin: group.pay_before_join, guarantorRequired: group.guarantor_required,
+    earlyWithdrawalAllowed: group.early_withdrawal_allowed,
+    earlyWithdrawalFeePercent: group.early_withdrawal_fee_percent,
+    newMemberCollectLast: group.new_member_collect_last,
+    trustedCircle: group.trusted_circle, rulesVersion: group.rules_version,
+  })
 
   const handleJoin = async () => {
     setErr('')
     try {
-      const res: any = await join.mutateAsync(code)
+      const res: any = await join.mutateAsync({ code, acceptedRulesVersion: rules.rulesVersion })
       const gid = res?.data?.group?.id
       router.push(gid ? `/groups/${gid}` : '/home')
     } catch (e: any) {
@@ -57,10 +74,15 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
               </div>
             ))}
           </dl>
-          <p style={{ fontSize: 13, color: C.sub, lineHeight: 1.65, marginBottom: 18 }}>
-            Each round, every member except the collector pays {fmts(group.amount)}. When your turn comes you collect the pot of {fmts(pot)}.
-            {group.collateral > 0 && <> You must also pay {fmts(group.collateral)} collateral before the cycle starts.</>}
-          </p>
+          <div style={{ textAlign: 'left', background: C.sf, border: `1px solid ${C.border}`, borderRadius: 12, padding: '14px 16px', marginBottom: 18 }}>
+            <div style={{ fontSize: 13, fontWeight: 900, color: C.text, marginBottom: 8 }}>
+              Group rules (version {rules.rulesVersion}){group.trusted_circle ? ' · Trusted/family circle' : ''}
+            </div>
+            <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12.5, color: C.sub, lineHeight: 1.65 }}>
+              {rules.summary.map((line, i) => <li key={i} style={{ marginBottom: 6 }}>{line}</li>)}
+            </ul>
+            <Link href="/rules" target="_blank" style={{ color: C.teal, fontSize: 12.5, fontWeight: 700 }}>Read the full Susu Rules</Link>
+          </div>
 
           {isActive ? (
             <div style={{ padding: 16, background: C.sf, borderRadius: 12, color: C.sub, fontSize: 14, fontWeight: 600, textAlign: 'center' }}>This group&apos;s cycle has already started, so new members cannot join.</div>
@@ -75,7 +97,7 @@ export default function JoinClient({ group, activeCount, code }: { group: JoinGr
             <>
               <label style={{ display: 'flex', gap: 9, alignItems: 'flex-start', fontSize: 13, color: C.sub, lineHeight: 1.6, marginBottom: 16, cursor: 'pointer' }}>
                 <input type="checkbox" checked={confirm} onChange={e => setConfirm(e.target.checked)} style={{ marginTop: 3, width: 16, height: 16, flexShrink: 0 }} />
-                <span>I understand this is a financial commitment: I will pay {fmts(group.amount)} every {group.frequency} round{group.collateral > 0 ? ` plus ${fmts(group.collateral)} collateral` : ''}, including after I have collected my pot.</span>
+                <span>I accept these group rules (version {rules.rulesVersion}) and the Susu Rules. I will pay {fmts(group.amount)} every {group.frequency} round, including after I have collected my pot. No verified ID means no payout.</span>
               </label>
               {err && <div role="alert" style={{ color: C.red, fontSize: 13, background: `${C.red}12`, border: `1px solid ${C.red}28`, borderRadius: 10, padding: '10px 14px', marginBottom: 14 }}>{err}</div>}
               <Btn full loading={join.isPending} disabled={!confirm} onClick={handleJoin}>Confirm &amp; Join {group.name}</Btn>

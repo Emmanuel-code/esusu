@@ -2,16 +2,20 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { Paystack } from '@/lib/services'
 import { PREMIUM_PRICES, round2 } from '@/lib/api-helpers'
+import { notify, groupLog, debtOutstanding } from '@/lib/failsafe-server'
+import { ghs } from '@/lib/failsafe'
 
 const ok = () => new NextResponse('OK', { status: 200 })
 const retry = () => new NextResponse('Retry', { status: 500 })
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
 function amountMatches(tx: any, eData: any): boolean {
-  // Paystack amounts are in pesewas (minor units).
+  // Paystack amounts are in pesewas (minor units). Transfers may be
+  // net of an early-withdrawal fee recorded in metadata.
+  const expected = Number((tx.metadata as any)?.netAmount ?? tx.amount)
   return eData.currency === 'GHS' &&
     Number.isInteger(eData.amount) &&
-    eData.amount === Math.round(Number(tx.amount) * 100)
+    eData.amount === Math.round(expected * 100)
 }
 
 export async function POST(req: NextRequest) {
@@ -52,6 +56,18 @@ export async function POST(req: NextRequest) {
           .in('status', ['pending', 'processing'])
           .select('user_id,amount,type').maybeSingle()
         if (tx) {
+          const { data: fullTx } = await supa.from('transactions')
+            .select('metadata,group_id').eq('provider_reference', eData.reference).maybeSingle()
+          const meta = (fullTx?.metadata as any) ?? {}
+          if (tx.type === 'refund' && meta.kind === 'collateral_refund' && meta.memberId) {
+            const { data: m } = await supa.from('group_members')
+              .select('collateral_balance,collateral_refunded_total').eq('id', meta.memberId).maybeSingle()
+            if (m) await supa.from('group_members').update({
+              collateral_balance: round2(Number(m.collateral_balance ?? 0) + Number(tx.amount)),
+              collateral_refunded_total: Math.max(0, round2(Number(m.collateral_refunded_total ?? 0) - Number(tx.amount))),
+              collateral_paid: true,
+            }).eq('id', meta.memberId)
+          }
           await supa.from('notifications').insert({
             user_id: tx.user_id, type: 'payment',
             title: '❌ Transfer Failed',
@@ -257,11 +273,79 @@ async function handleCharge(supa: any, tx: any) {
       const { data: member } = await supa.from('group_members').select('id')
         .eq('id', meta.memberId).eq('group_id', tx.group_id).eq('user_id', tx.user_id).maybeSingle()
       if (!member) throw new Error('collateral member mismatch')
-      await supa.from('group_members').update({ collateral_paid: true }).eq('id', meta.memberId)
+      if (!meta.credited) {
+        const { data: m } = await supa.from('group_members')
+          .select('collateral_balance').eq('id', meta.memberId).maybeSingle()
+        await supa.from('group_members').update({
+          collateral_paid: true,
+          collateral_balance: round2(Number(m?.collateral_balance ?? 0) + amount),
+        }).eq('id', meta.memberId)
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+      }
       await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
       if (!meta.notified) {
         await supa.from('notifications').insert({ user_id: tx.user_id, type: 'payment', title: '✅ Collateral Paid', body: `Your GHS ${amount.toFixed(2)} collateral has been confirmed.` })
-        await supa.from('transactions').update({ metadata: { ...meta, notified: true } }).eq('id', tx.id)
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true, notified: true } }).eq('id', tx.id)
+      }
+      break
+    }
+    case 'upfront': {
+      if (!meta.memberId || !tx.group_id) throw new Error('upfront tx missing ids')
+      if (!meta.credited) {
+        const { data: m } = await supa.from('group_members')
+          .select('collateral_balance,prepaid_balance,status').eq('id', meta.memberId).maybeSingle()
+        if (!m) throw new Error('upfront member not found')
+        await supa.from('group_members').update({
+          collateral_paid: true,
+          collateral_balance: round2(Number(m.collateral_balance ?? 0) + Number(meta.collateralDue ?? 0)),
+          prepaid_balance: round2(Number(m.prepaid_balance ?? 0) + Number(meta.firstContribution ?? 0)),
+          status: m.status === 'pending_payment' ? 'active' : m.status,
+        }).eq('id', meta.memberId)
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+      }
+      await supa.rpc('maybe_start_group', { p_group_id: tx.group_id })
+      if (!meta.notified) {
+        await notify(supa, tx.user_id, 'payment', '✅ Upfront Paid — Spot Active',
+          `${ghs(amount)} confirmed (collateral ${ghs(Number(meta.collateralDue ?? 0))} + first contribution ${ghs(Number(meta.firstContribution ?? 0))}). Your spot is now active.`)
+        await groupLog(supa, tx.group_id, tx.user_id, 'join', 'Member paid upfront (collateral + first contribution); spot active.')
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true, notified: true } }).eq('id', tx.id)
+      }
+      break
+    }
+    case 'debt_repayment': {
+      if (!meta.debtId) throw new Error('debt repayment missing debtId')
+      if (!meta.credited) {
+        const { data: debt } = await supa.from('member_debts').select('*').eq('id', meta.debtId).maybeSingle()
+        if (!debt) throw new Error('debt not found')
+        const repaid = round2(Number(debt.repaid) + amount)
+        const cleared = round2(Number(debt.principal) - Number(debt.seized_offset) - repaid) <= 0
+        await supa.from('member_debts').update({
+          repaid, status: cleared ? 'cleared' : 'open',
+          cleared_at: cleared ? new Date().toISOString() : null,
+        }).eq('id', debt.id)
+        await supa.from('debt_repayments').insert({
+          debt_id: debt.id, user_id: tx.user_id, transaction_id: tx.id,
+          amount, status: 'success', idempotency_key: `repay:${tx.provider_reference}`,
+        })
+        if (debt.member_id) {
+          const { data: m } = await supa.from('group_members').select('debt').eq('id', debt.member_id).maybeSingle()
+          if (m) await supa.from('group_members')
+            .update({ debt: Math.max(0, round2(Number(m.debt ?? 0) - amount)) }).eq('id', debt.member_id)
+        }
+        // Clear default flags when no open debt remains anywhere.
+        const { data: open } = await supa.from('member_debts').select('id,principal,seized_offset,repaid')
+          .eq('user_id', tx.user_id).eq('status', 'open')
+        const stillOwed = (open ?? []).reduce((sum: number, d: any) => sum + debtOutstanding(d), 0)
+        if (stillOwed <= 0) {
+          await supa.from('group_members').update({ default_flag: false })
+            .eq('user_id', tx.user_id).eq('default_flag', true)
+        }
+        await supa.from('transactions').update({ metadata: { ...meta, credited: true } }).eq('id', tx.id)
+        await notify(supa, tx.user_id, 'payment', cleared ? '✅ Debt Cleared' : '✅ Debt Repayment Recorded',
+          cleared ? `Your ${ghs(amount)} repayment cleared this debt. Your standing is restored — you can join new groups again.`
+                  : `${ghs(amount)} repayment recorded. Keep going to clear the rest.`)
+        if (tx.group_id) await groupLog(supa, tx.group_id, tx.user_id, 'info',
+          `Debt repayment of ${ghs(amount)} recorded${cleared ? ' — debt cleared, standing restored' : ''}.`)
       }
       break
     }

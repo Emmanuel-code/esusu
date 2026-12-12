@@ -8,6 +8,9 @@ export const adminApi = {
   overview:    () => get<{ totalUsers: number; activeGroups: number; pendingVerifications: number; totalLiquidity: number; recentLogs: any[] }>('/api/admin/overview'),
   listPending: () => get<User[]>('/api/admin/pending-verifications'),
   verifyUser:  (d: { userId: string; status: 'verified' | 'rejected'; note?: string }) => post('/api/admin/verify-user', d),
+  fraud:       () => get<{ flags:any[]; holds:any[]; auditLog:any[] }>('/api/admin/fraud'),
+  fraudAction: (d:unknown) => post('/api/admin/fraud', d),
+  ledgerCorrection: (d:unknown) => post('/api/admin/ledger-correction', d),
 }
 
 export const token = {
@@ -67,7 +70,11 @@ export const groupsApi = {
   markPaid:       (gid:string, d:unknown)     => post(`/api/groups/${gid}/mark-paid`, d),
   promoteWaitlist:(gid:string, mid:string)    => post(`/api/groups/${gid}/promote`, { memberId:mid }),
   completeRound:  (gid:string, rid:string)    => post(`/api/groups/${gid}/complete-round`, { roundId:rid }),
-  joinByCode:     (code:string)               => post('/api/groups/join', { inviteCode:code }),
+  joinByCode:     (code:string, acceptedRulesVersion:number) => post('/api/groups/join', { inviteCode:code, acceptedRulesVersion }),
+  requestGuarantor:(gid:string, d:unknown)     => post(`/api/groups/${gid}/guarantor`, d),
+  respondGuarantor:(gid:string, d:unknown)     => post(`/api/groups/${gid}/guarantor/respond`, d),
+  editRules:      (gid:string, d:unknown)      => req('PATCH', `/api/groups/${gid}/rules`, d),
+  acceptRules:    (gid:string, v:number)       => post(`/api/groups/${gid}/rules/accept`, { acceptedRulesVersion:v }),
 }
 
 export const paymentsApi = {
@@ -88,8 +95,8 @@ export const aiApi = {
 export const usersApi = {
   profile:       ()           => get<User>('/api/users/profile'),
   updateProfile: (d:unknown)  => patch<User>('/api/users/profile', d),
-  submitId: async (file: File, docType: string) => {
-    const fd = new FormData(); fd.append('file', file); fd.append('docType', docType)
+  submitId: async (file: File, docType: string, idNumber: string) => {
+    const fd = new FormData(); fd.append('file', file); fd.append('docType', docType); fd.append('idNumber', idNumber)
     try {
       const r = await http.post<ApiResponse<{ status: string }>>('/api/users/verify-id', fd, {
         headers: { 'Content-Type': 'multipart/form-data' }
@@ -101,6 +108,7 @@ export const usersApi = {
     }
   },
   notifications: ()           => get<Notification[]>('/api/users/notifications'),
+  debts:         ()           => get<any[]>('/api/users/debts'),
   markRead:      (id:string)  => patch(`/api/users/notifications/${id}/read`, {}),
   markAllRead:   ()           => patch('/api/users/notifications/read-all', {}),
   uploadAvatar: async (file:File) => {

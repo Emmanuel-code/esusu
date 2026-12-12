@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, toCamel } from '@/lib/api-helpers'
 import { ensureTransferRecipient } from '@/lib/services'
 import { normalizeAnyPhone } from '@/lib/phone'
+import { flagFraud } from '@/lib/failsafe-server'
 
 export async function GET(req: NextRequest) {
   const auth = await requireAuth(req)
@@ -53,6 +54,15 @@ export async function POST(req: NextRequest) {
     .select().single()
   if (error || !pm) return apiErr('Failed to add payment method', 500)
 
+  if (type === 'momo') {
+    const { data: others } = await auth.supabase.from('payment_methods').select('user_id')
+      .eq('type', 'momo').eq('number', number).neq('user_id', auth.userId).limit(1)
+    if (others?.length) {
+      await flagFraud(auth.supabase, 'shared_momo',
+        'Same MoMo number saved on multiple accounts.',
+        { userId: auth.userId, sourceKey: `shared-momo:${auth.userId}` })
+    }
+  }
   // Pre-register the Paystack transfer recipient (best effort; the
   // withdraw/payout paths retry this if it fails here).
   if (type === 'momo') {

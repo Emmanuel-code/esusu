@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { audit } from '@/lib/failsafe-server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth } from '@/lib/api-helpers'
 import { nextFreePosition } from '@/lib/groups'
@@ -27,13 +28,16 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   if (position === null) return apiErr('Group is full', 400)
 
   const { error } = await supa.from('group_members')
-    .update({ status: 'active', waitlist: false, position, collateral_paid: member.collateral_paid || Number(group.collateral) === 0 })
+    .update({ status: group.pay_before_join ? 'pending_payment' : 'active', waitlist: false, position, collateral_paid: member.collateral_paid || Number(group.collateral) === 0 })
     .eq('id', member.id).eq('group_id', params.id)
   if (error) return apiErr('Failed to promote member', 500)
 
   await supa.from('group_logs').insert({
     group_id: params.id, user_id: auth.userId, type: 'waitlist',
     text: `${(member.users as any)?.name ?? 'Member'} promoted from waitlist to active rotation.`,
+  })
+  await audit(supa, auth.userId, 'promote_waitlist', {
+    targetType: 'group_member', targetId: member.id, groupId: params.id, detail: { position },
   })
   await supa.rpc('maybe_start_group', { p_group_id: params.id })
   return apiOk({ promoted: true })

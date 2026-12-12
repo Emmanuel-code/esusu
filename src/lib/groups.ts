@@ -4,7 +4,9 @@ import { toCamel, enrichGroup } from '@/lib/api-helpers'
 // names the UI (and enrichGroup) actually read.
 export const GROUP_SELECT = `
   *,
-  members:group_members(*, user:users(id, name, avatar_url, trust_score, phone, total_payments)),
+  members:group_members(*, user:users(id, name, avatar_url, trust_score, phone, total_payments, rounds_completed, verification_status)),
+  guarantors:group_guarantors(id, member_id, guarantor_member_id, guarantor_user_id, cap_amount, charged_amount, status, created_at),
+  debts:member_debts(id, member_id, user_id, kind, principal, seized_offset, repaid, status, reason, created_at),
   logs:group_logs(id, type, text, created_at),
   rounds(
     id, round_number, collector_id, due_date, payout_date, status, total_pot, total_collected,
@@ -33,7 +35,7 @@ export function presentGroup(raw: any, userId: string): Record<string, unknown> 
 /** Smallest free rotation position in 1..maxMembers, or null if full. */
 export async function nextFreePosition(supa: any, groupId: string, maxMembers: number): Promise<number | null> {
   const { data } = await supa.from('group_members').select('position')
-    .eq('group_id', groupId).eq('status', 'active').eq('waitlist', false)
+    .eq('group_id', groupId).in('status', ['active', 'pending_payment']).eq('waitlist', false)
   const taken = new Set((data ?? []).map((r: any) => r.position))
   for (let pos = 1; pos <= maxMembers; pos++) if (!taken.has(pos)) return pos
   return null

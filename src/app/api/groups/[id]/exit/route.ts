@@ -1,6 +1,8 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, round2 } from '@/lib/api-helpers'
+import { applyDefault, refundCollateral, audit, flagFraud, notify } from '@/lib/failsafe-server'
+import { ghs } from '@/lib/failsafe'
 
 const schema = z.object({
   memberId: z.string().uuid(),
@@ -35,37 +37,54 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     debt = round2(roundsAfterCurrent * Number(g.amount))
   }
 
-  const collateralRefundPending = !member.has_collected && member.collateral_paid && Number(g.collateral) > 0
-
   const { error } = await supa.from('group_members').update({
     status: member.has_collected ? 'forfeit' : 'exited',
-    debt,
     exited_at: new Date().toISOString(),
     exit_reason: reason ?? null,
   }).eq('id', memberId).eq('group_id', params.id)
   if (error) return apiErr('Failed to exit member', 500)
 
-  await supa.rpc('recalculate_trust_score', { p_user_id: member.user_id })
-  await supa.from('group_logs').insert({
-    group_id: params.id, user_id: auth.userId, type: 'forfeit',
-    text: member.has_collected
-      ? `Member forfeited after collecting. Debt GHS ${debt.toFixed(2)} recorded.${reason ? ` Reason: ${reason}` : ''}`
-      : `Member exited before collecting.${collateralRefundPending ? ` Collateral refund of GHS ${Number(g.collateral).toFixed(2)} is pending admin processing — not yet paid.` : ''}${reason ? ` Reason: ${reason}` : ''}`,
-  })
-
-  if (collateralRefundPending) {
-    // Honest pending state: no transfer is attempted here.
-    await supa.from('notifications').insert({
-      user_id: member.user_id, type: 'system', title: 'Collateral Refund Pending',
-      body: `You exited "${g.name}" before collecting. Your GHS ${Number(g.collateral).toFixed(2)} collateral refund is pending and has not been paid yet. The group admin will process it.`,
-    })
-  }
+  // Fail-safe: seize collateral against exit debt, charge guarantor,
+  // record the rest. Idempotent per member exit.
+  let seized = 0, guarantorCharged = 0, outstanding = debt
   if (member.has_collected && debt > 0) {
-    await supa.from('notifications').insert({
-      user_id: member.user_id, type: 'forfeit', title: 'Exit Debt Recorded',
-      body: `You exited "${g.name}" after collecting. A debt of GHS ${debt.toFixed(2)} for the remaining rounds has been recorded.`,
+    const res = await applyDefault(supa, {
+      group: g, member, owed: debt, kind: 'exit',
+      reason: `Exited after collecting${reason ? `: ${reason}` : ''}`,
+      sourceKey: `exit:${member.id}`, actorId: auth.userId,
+    })
+    seized = res.seized; guarantorCharged = res.guarantorCharged; outstanding = res.outstanding
+    // Rapid join-collect-exit pattern → admin flag.
+    const joinedDays = (Date.now() - new Date(member.joined_at).getTime()) / 86400000
+    if (joinedDays < 14) {
+      await flagFraud(supa, 'rapid_join_collect_exit',
+        `Member joined, collected and exited within ${Math.max(1, Math.round(joinedDays))} day(s) leaving ${ghs(outstanding)} outstanding.`,
+        { userId: member.user_id, groupId: params.id, sourceKey: `rapid-exit:${member.id}` })
+    }
+  } else {
+    await supa.rpc('recalculate_trust_score', { p_user_id: member.user_id })
+    await supa.from('group_logs').insert({
+      group_id: params.id, user_id: auth.userId, type: 'exit',
+      text: `Member exited before collecting.${reason ? ` Reason: ${reason}` : ''}`,
     })
   }
+
+  // Refund any collateral remainder (clean exit or after seizure).
+  const { data: freshMember } = await supa.from('group_members').select('*').eq('id', memberId).maybeSingle()
+  let refund: { status: string; amount: number; detail: string } = { status: 'none', amount: 0, detail: '' }
+  if (freshMember && Number(freshMember.collateral_balance ?? 0) > 0) {
+    refund = await refundCollateral(supa, { group: g, member: freshMember, reason: 'exit' })
+    if (refund.status === 'pending') {
+      await notify(supa, member.user_id, 'system', 'Collateral refund pending',
+        `Your ${ghs(refund.amount)} collateral remainder from "${g.name}" is pending: ${refund.detail}. It has not been paid yet.`)
+    }
+  }
+  const collateralRefundPending = refund.status === 'pending'
+  await audit(supa, auth.userId, 'member_exit', {
+    targetType: 'group_member', targetId: memberId, groupId: params.id,
+    detail: { debt, seized, guarantorCharged, outstanding, refundStatus: refund.status },
+    reason: reason ?? undefined,
+  })
 
   // Waitlist promotion ONLY while filling — never into an active cycle,
   // where positions/pots are already fixed.
@@ -76,7 +95,7 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
       .eq('status', 'waitlist').order('joined_at', { ascending: true }).limit(1).maybeSingle()
     if (waiter) {
       await supa.from('group_members')
-        .update({ status: 'active', position: member.position, waitlist: false }).eq('id', waiter.id)
+        .update({ status: g.pay_before_join ? 'pending_payment' : 'active', position: member.position, waitlist: false }).eq('id', waiter.id)
       promoted = waiter.id
       await supa.from('group_logs').insert({
         group_id: params.id, user_id: null, type: 'waitlist',
@@ -86,5 +105,5 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
     }
   }
 
-  return apiOk({ exited: true, debt, collateralRefundPending, promoted })
+  return apiOk({ exited: true, debt, seized, guarantorCharged, outstanding, collateralRefundPending, refund, promoted })
 }

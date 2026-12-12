@@ -1,7 +1,7 @@
 export type VerifStatus  = 'unverified'|'pending'|'verified'|'rejected'
 export type CycleStatus  = 'filling'|'active'|'complete'|'paused'
-export type MemberStatus = 'active'|'forfeit'|'exited'|'waitlist'|'suspended'
-export type TxType       = 'contribution'|'withdrawal'|'collateral'|'late_fee'|'refund'|'payout'|'premium'
+export type MemberStatus = 'active'|'forfeit'|'exited'|'waitlist'|'suspended'|'pending_payment'
+export type TxType       = 'contribution'|'withdrawal'|'collateral'|'late_fee'|'refund'|'payout'|'premium'|'debt_repayment'|'guarantor_charge'|'collateral_seize'|'ledger_correction'|'upfront'
 export type TxStatus     = 'pending'|'processing'|'success'|'failed'|'refunded'
 export type FreqType     = 'daily'|'weekly'|'biweekly'|'monthly'
 export type NotifType    = 'reminder'|'payout'|'ai'|'system'|'forfeit'|'payment'
@@ -40,6 +40,10 @@ export interface Group {
   frequency:FreqType;amount:number;maxMembers:number
   collateral:number;lateFee:number;graceDays:number
   cycleStatus:CycleStatus;currentRound:number
+  rulesVersion?:number;payBeforeJoin?:boolean;guarantorRequired?:boolean
+  earlyWithdrawalAllowed?:boolean;earlyWithdrawalFeePercent?:number
+  newMemberCollectLast?:boolean;trustedCircle?:boolean;platformFeePercent?:number
+  guarantors?:Guarantor[];debts?:MemberDebt[]
   startDate:string|null;nextPayoutDate:string|null;inviteCode:string
   createdAt:string;updatedAt:string
   members?:GroupMember[];logs?:GroupLog[];rounds?:Round[]
@@ -49,8 +53,10 @@ export interface GroupMember {
   id:string;groupId:string;userId:string;position:number
   status:MemberStatus;isPremium:boolean;hasCollected:boolean
   collateralPaid:boolean;waitlist:boolean;debt:number
+  collateralDue?:number|null;collateralBalance?:number;prepaidBalance?:number
+  defaultFlag?:boolean;rulesVersionAccepted?:number|null
   joinedAt:string;exitedAt:string|null;exitReason:string|null
-  user?:Pick<User,'id'|'name'|'avatarUrl'|'trustScore'|'phone'|'totalPayments'>
+  user?:Pick<User,'id'|'name'|'avatarUrl'|'trustScore'|'phone'|'totalPayments'> & { roundsCompleted?:number; verificationStatus?:VerifStatus }
   paidThisRound?:number;isExempt?:boolean;withdrawals?:EarlyWithdrawal[]
 }
 
@@ -113,4 +119,15 @@ export interface AppStore {
   addToast(msg:string,type?:Toast['type']):void;removeToast(id:string):void
   setBooting(v:boolean):void
   reset():void
+}
+
+export interface Guarantor {
+  id:string;memberId:string;guarantorMemberId:string;guarantorUserId:string
+  capAmount:number;chargedAmount:number
+  status:'pending'|'accepted'|'declined'|'charged'|'released';createdAt:string
+}
+export interface MemberDebt {
+  id:string;memberId:string|null;userId:string;kind:string
+  principal:number;seizedOffset:number;repaid:number;outstanding?:number
+  status:'open'|'cleared';reason:string|null;createdAt:string;groupName?:string|null
 }

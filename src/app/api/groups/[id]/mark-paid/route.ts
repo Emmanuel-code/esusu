@@ -1,4 +1,5 @@
 import { NextRequest } from 'next/server'
+import { audit } from '@/lib/failsafe-server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAuth, round2 } from '@/lib/api-helpers'
 
@@ -59,6 +60,10 @@ export async function POST(req: NextRequest, { params }: { params: { id: string 
   await supa.from('group_logs').insert({
     group_id: params.id, user_id: auth.userId, type: 'contribution',
     text: `Admin marked ${(member.users as any)?.name ?? 'member'} as paid GHS ${received.toFixed(2)} for Round ${group.current_round} (total GHS ${newPaid.toFixed(2)} of GHS ${due.toFixed(2)}).`,
+  })
+  await audit(supa, auth.userId, 'mark_paid', {
+    targetType: 'group_member', targetId: memberId, groupId: params.id,
+    detail: { received, amountPaid: newPaid, amountDue: due },
   })
   await supa.rpc('recalculate_trust_score', { p_user_id: member.user_id })
   return apiOk({ marked: true, amountPaid: newPaid, amountDue: due, received })

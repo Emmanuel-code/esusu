@@ -1,6 +1,7 @@
 import { NextRequest } from 'next/server'
 import { z } from 'zod'
 import { apiOk, apiErr, requireAdmin } from '@/lib/api-helpers'
+import { audit, flagFraud } from '@/lib/failsafe-server'
 
 const schema = z.object({
   userId: z.string().uuid(),
@@ -16,10 +17,22 @@ export async function POST(req: NextRequest) {
   const { userId, status, note } = p.data
   const supa = auth.supabase
 
-  const { data: target } = await supa.from('users').select('id,verification_status')
+  const { data: target } = await supa.from('users').select('id,verification_status,id_number_hash')
     .eq('id', userId).maybeSingle()
   if (!target) return apiErr('User not found', 404)
 
+  if (status === 'verified') {
+    if (!target.id_number_hash)
+      return apiErr('User has not submitted an ID number; cannot verify (duplicate-account check)', 400)
+    const { data: dupe } = await supa.from('users').select('id')
+      .eq('id_number_hash', target.id_number_hash).neq('id', userId)
+      .eq('verification_status', 'verified').maybeSingle()
+    if (dupe) {
+      await flagFraud(supa, 'duplicate_id_verified', 'Second account attempted verification with an already-verified ID.',
+        { userId, sourceKey: `dup-id-verified:${userId}` })
+      return apiErr('This ID is already verified on another account. Second account cannot collect.', 409)
+    }
+  }
   const { error: updateError } = await supa.from('users').update({
     verification_status: status, updated_at: new Date().toISOString(),
   }).eq('id', userId)
@@ -31,6 +44,9 @@ export async function POST(req: NextRequest) {
     body: status === 'verified'
       ? 'Your account has been successfully verified. You now have full access to all features.'
       : `Your verification was rejected. Reason: ${note || 'Document not clear.'}`,
+  })
+  await audit(supa, auth.userId, `verify_user_${status}`, {
+    targetType: 'user', targetId: userId, reason: note,
   })
   if (status === 'verified') await supa.rpc('recalculate_trust_score', { p_user_id: userId })
   return apiOk({ success: true, status })

@@ -2,6 +2,8 @@ import { NextRequest, NextResponse } from 'next/server'
 import { createServiceSupabase } from '@/lib/supabase/service'
 import { SmsService } from '@/lib/services'
 import { timingSafeEqualStr, round2 } from '@/lib/api-helpers'
+import { applyDefault, refundCollateral, flagFraud } from '@/lib/failsafe-server'
+import { isContributionDefault } from '@/lib/failsafe'
 
 export async function GET(req: NextRequest) {
   const secret = process.env.CRON_SECRET
@@ -12,7 +14,7 @@ export async function GET(req: NextRequest) {
 
   const supa = createServiceSupabase()
   const today = new Date().toISOString().split('T')[0]
-  const stats = { lateFeesApplied: 0, lateFeesCleared: 0, remindersSent: 0, premiumExpired: 0, groupsStarted: 0, payoutsReconciled: 0, roundsReopened: 0 }
+  const stats = { lateFeesApplied: 0, lateFeesCleared: 0, remindersSent: 0, premiumExpired: 0, groupsStarted: 0, payoutsReconciled: 0, roundsReopened: 0, defaultsApplied: 0, collateralRefunds: 0, fraudFlags: 0 }
 
   // ── 1. Late fees: apply once, clear when contribution is paid ──
   const { data: rounds } = await supa.from('rounds')
@@ -177,6 +179,78 @@ export async function GET(req: NextRequest) {
         .update({ status: 'open', payout_date: null })
         .eq('id', round.id).eq('status', 'paid_out').select('id').maybeSingle()
       if (reopened) stats.roundsReopened++
+    }
+  }
+
+  // ── 6. Collect-and-run defaults ───────────────────────────
+  // Collected (pot or early withdrawal) + contribution still owed
+  // past due date + grace = default: seize, charge guarantor, debt.
+  const { data: openRounds } = await supa.from('rounds')
+    .select('id,group_id,round_number,due_date,groups(*)')
+    .eq('status', 'open')
+  for (const round of openRounds ?? []) {
+    const g = round.groups as any
+    if (!g || g.cycle_status !== 'active') continue
+    const { data: contribs } = await supa.from('round_contributions')
+      .select('*, member:group_members(*)')
+      .eq('round_id', round.id).eq('is_exempt', false)
+    for (const c of contribs ?? []) {
+      const m = (c as any).member
+      if (!m || m.status !== 'active') continue
+      let collected = m.has_collected === true
+      if (!collected) {
+        const { data: wd } = await supa.from('transactions').select('id')
+          .eq('user_id', m.user_id).eq('group_id', g.id).eq('type', 'withdrawal')
+          .in('status', ['pending', 'processing', 'success']).limit(1)
+        collected = (wd?.length ?? 0) > 0
+      }
+      const owed = round2(Number(c.amount_due) - Number(c.amount_paid) + Number(c.late_fee_applied ?? 0))
+      if (!isContributionDefault({
+        hasCollected: collected, amountDue: Number(c.amount_due),
+        amountPaid: Number(c.amount_paid), dueDate: c.due_date,
+        graceDays: g.grace_days ?? 5, today,
+      })) continue
+      try {
+        const res = await applyDefault(supa, {
+          group: g, member: m, owed, kind: 'default',
+          reason: `Missed Round ${round.round_number} contribution past grace period after collecting`,
+          sourceKey: `default:${c.id}`, contributionId: c.id,
+        })
+        if (!res.replay) stats.defaultsApplied++
+      } catch (e) { console.error('[CRON default]', e) }
+    }
+  }
+
+  // ── 7. Collateral refunds for completed cycles ────────────
+  const { data: completeGroups } = await supa.from('groups')
+    .select('*').eq('cycle_status', 'complete')
+  for (const g of completeGroups ?? []) {
+    const { data: members } = await supa.from('group_members').select('*')
+      .eq('group_id', g.id).in('status', ['active', 'exited']).gt('collateral_balance', 0)
+    for (const m of members ?? []) {
+      if (m.default_flag) continue
+      const r = await refundCollateral(supa, { group: g, member: m, reason: 'cycle complete' })
+        .catch(() => null)
+      if (r?.status === 'sent') stats.collateralRefunds++
+    }
+  }
+
+  // ── 8. Fraud pattern scans ────────────────────────────────
+  const { data: momoMethods } = await supa.from('payment_methods')
+    .select('user_id,number').eq('type', 'momo')
+  const byNumber = new Map<string, Set<string>>()
+  for (const pm of momoMethods ?? []) {
+    if (!byNumber.has(pm.number)) byNumber.set(pm.number, new Set())
+    byNumber.get(pm.number)!.add(pm.user_id)
+  }
+  for (const [number, users] of byNumber) {
+    if (users.size > 1) {
+      for (const uid of users) {
+        await flagFraud(supa, 'shared_momo',
+          `MoMo number ending ${String(number).slice(-4)} is saved on ${users.size} accounts.`,
+          { userId: uid, sourceKey: `shared-momo:${uid}` })
+        stats.fraudFlags++
+      }
     }
   }
 
