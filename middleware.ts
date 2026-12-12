@@ -3,7 +3,7 @@ import { NextRequest, NextResponse } from 'next/server'
 // Public pages + unauthenticated API entry points. Everything else
 // needs a Bearer token (API) or the susu_token cookie (pages); the
 // route handlers themselves verify the token.
-const PUBLIC_PAGES = ['/auth', '/join', '/invite']
+const PUBLIC_PAGES = ['/auth', '/join', '/invite', '/privacy', '/terms', '/support', '/offline']
 const PUBLIC_API = [
   '/api/auth/send-otp',
   '/api/auth/verify-otp',
